@@ -93,7 +93,7 @@ export function CreateDialog({ onClose, engines, initial = {} }) {
       if (['empty', 'disk'].includes(source) || (source === 'iso' && !f.image)) body.arch = f.arch; else delete body.arch;
       if (source === 'iso' && f.image) delete body.iso;
       if (!body.firmware) delete body.firmware;
-      if (source === 'macos') { for (const k of ['osType', 'image', 'iso', 'file', 'uuid', 'template', 'user', 'password', 'sshKeys', 'drivers', 'unattended', 'winUser', 'winPassword', 'computerName', 'edition', 'language', 'productKey', 'timezone', 'nets', 'encrypt']) delete body[k];  body.version = macVer; } else delete body.version;
+      if (source === 'macos') { for (const k of ['osType', 'image', 'iso', 'file', 'uuid', 'template', 'user', 'password', 'sshKeys', 'drivers', 'unattended', 'winUser', 'winPassword', 'computerName', 'edition', 'language', 'productKey', 'timezone', 'nets', 'encrypt']) delete body[k];  body.version = macVer; } else { delete body.version; delete body.diskInWsl; }
       const r = await post('/vms', body);
       onClose();
       go(r.id);
@@ -294,6 +294,10 @@ export function CreateDialog({ onClose, engines, initial = {} }) {
           {macos.via === 'kvm' && !macos.ready && <Callout kind="err" dismissible={false}>{t('macOS VMs need QEMU with KVM – switch on virtualisation and KVM on this PC.')}</Callout>}
           <Callout kind="info" dismissible={false} title={t('How the installation goes')}>{t('1. At the start choose “macOS Base System” with the arrow keys and Enter. 2. Open Disk Utility, choose the empty “QEMU HARDDISK” and erase it (APFS). 3. Close Disk Utility and choose “Reinstall macOS”. The VM restarts a few times – choose “macOS Installer” then, and later the name of your disk.')}</Callout>
           <Callout kind="warn" dismissible={false} title={t('Apple Account: sign-in can fail')}>{t('App Store, iCloud, iMessage and FaceTime can refuse to sign in inside the VM (“An unknown error occurred”) – Apple checks the serial number of the Mac, and a VM has none of a real one. The App Store only offers the Xcode for the newest macOS; older ones are on developer.apple.com. No graphics acceleration either: the desktop works but feels slow, and apps that need Metal (Maps, games) stay empty.')}</Callout>
+          {macos.via === 'wsl' && <div className="stack">
+            <label className="row-tight"><Switch checked={!!f.diskInWsl} onChange={set('diskInWsl')} /> <span>{t('Keep the system disk inside WSL')}</span></label>
+            <div className="small muted">{t('Writing is faster, saving at once a bit slower. The disk then lives only inside Hostwerk’s WSL distribution: if that is removed or damaged, it is gone – keep backups. Linked clones, templates and moving to another PC need it back in the VM folder (possible at any time under Disks).')}</div>
+          </div>}
           <Callout kind="warn" dismissible={false} title={t('Apple’s licence')}>{t('Apple’s licence allows macOS in a virtual machine on Apple hardware only. macOS 26 is the last version for PCs with Intel/AMD processors – later versions run on Apple chips only.')}</Callout>
         </>}
         {arch === 'aarch64' && <Callout kind="warn" dismissible={false} title={t('ARM64 – emulated, slow')}>{t('An x86 PC cannot accelerate ARM guests: QEMU emulates every instruction (TCG), roughly 5 to 20 times slower than a PC VM. Fine for testing ARM software, not for daily work. The first start of a ready-made ARM Linux can take 10 minutes or more.')}</Callout>}

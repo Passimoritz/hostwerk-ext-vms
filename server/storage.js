@@ -64,7 +64,7 @@ function engine(m) {
 
 function report(m, { now } = {}) {
   const vms = [...m.vms.values()].map((v) => ({
-    id: v.id, name: v.name, bytes: bytes(m.dirOf(v.id)), backups: m.listBackups(v.id).length,
+    id: v.id, name: v.name, bytes: bytes(m.dirOf(v.id)) + (v.disks || []).filter((k) => k.inWsl).reduce((a, k) => a + bytes(m.diskFile(v, k)), 0), backups: m.listBackups(v.id).length,
     backupBytes: bytes(m.backupDir(v.id)), snapshots: Object.keys(v.snapshots || {}).length,
   })).sort((a, b) => (b.bytes + b.backupBytes) - (a.bytes + a.backupBytes));
   let free = null;

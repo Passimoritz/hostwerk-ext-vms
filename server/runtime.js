@@ -149,7 +149,7 @@ class Runtime {
       const vars = path.join(this.dir, 'vars.fd');
       if (!fs.existsSync(vars)) fs.copyFileSync(fw.vars, vars);
     }
-    for (const k of this.vm.disks || []) if (!fs.existsSync(path.join(this.dir, k.file))) throw U.fail(404, 'Disk {file} is missing in the VM folder.', { file: k.file });
+    for (const k of this.vm.disks || []) if (!fs.existsSync(k.inWsl && this.wsl ? require('./wsl').windowsDiskPath(this.wsl.distro, this.vm.id, k.file) : path.join(this.dir, k.file))) throw U.fail(404, 'Disk {file} is missing in the VM folder.', { file: k.file });
     if (this.vm.cdrom && !fs.existsSync(this.vm.cdrom)) throw U.fail(404, 'The ISO file was not found: {path}', { path: this.vm.cdrom });
     if (this.vm.net && this.vm.net.mode === 'bridge' && this.checkTap) await this.checkTap(this.vm.net.tap);
     await this.checkForwards();
@@ -533,7 +533,8 @@ class Runtime {
     // presses it lost letters and kept Shift down in the live test ("cer" for "clear"); 60 ms presses with a pause, one
     // after the other, arrived complete.
     const [hold, gap] = this.vm.osType === 'macos' ? [60, 110] : [15, 12];
-    for (const keys of K.textToKeys(t, this.vm.keyboard || 'us')) {
+    const layout = this.vm.osType === 'macos' && this.vm.keyboard === 'de' ? 'de-mac' : this.vm.keyboard || 'us';
+    for (const keys of K.textToKeys(t, layout)) {
       await q.exec('send-key', { keys: keys.map((k) => ({ type: 'qcode', data: k })), 'hold-time': hold });
       await U.sleep(gap);
     }

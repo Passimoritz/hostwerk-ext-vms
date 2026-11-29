@@ -95,7 +95,7 @@ test('qemu-args: Linux VM with virtio, accelerators in order, control only on 12
   assert.deepEqual(val(a, '-accel'), ['whpx,kernel-irqchip=off', 'tcg']);
   assert.equal(val(a, '-cpu')[0], 'max');
   assert.equal(val(a, '-name')[0], 'guest=Deb,, test');
-  assert.ok(a.includes('virtio-blk-pci,drive=disk0,bootindex=0'));
+  assert.ok(a.includes('virtio-blk-pci,drive=disk0,bootindex=0,iothread=hwio') && a.includes('iothread,id=hwio'));
   assert.ok(val(a, '-drive').some((d) => d.startsWith(`if=none,id=disk0,file=${path.join('C:\\VMs\\deb', 'disk0.qcow2')},format=qcow2`)));
   assert.equal(val(a, '-netdev')[0], 'user,id=n0,hostfwd=tcp:127.0.0.1:2222-:22');
   assert.ok(val(a, '-device').includes(`virtio-net-pci,netdev=n0,mac=${vm.net.mac}`));

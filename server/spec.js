@@ -163,6 +163,7 @@ function cleanVm(input, { prev = null, host = { cpus: 8, memoryMb: 16384 }, lanA
     vm.macos = { version: String(m.version || '').slice(0, 24), opencore: fileOk(m.opencore) ? m.opencore : 'opencore.qcow2', recovery: fileOk(m.recovery) ? m.recovery : null };
     vm.net.model = require('./macos').nicFor(vm.macos.version); // older systems have no virtio driver
   } else delete vm.macos;
+  if (osType !== 'macos') for (const k of vm.disks) delete k.inWsl; // only macOS disks may live inside WSL
   if (vm.disks.length > 8) throw fail(400, 'At most 8 disks.');
   const ids = new Set();
   for (const k of vm.disks) { if (ids.has(k.id)) throw fail(400, 'Disk {id} exists twice.', { id: k.id }); ids.add(k.id); }
@@ -230,7 +231,7 @@ function cleanDisk(k, i) {
   // Only a plain file name inside the VM folder – never a path elsewhere
   if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(file) || file.includes('..')) throw fail(400, 'Invalid disk file name.');
   const format = pick(k.format, DISK_FORMATS, 'qcow2');
-  return { id, file, bus: pick(k.bus, BUSES, 'virtio'), format, ...(k.encrypted && format === 'qcow2' ? { encrypted: true } : {}) };
+  return { id, file, bus: pick(k.bus, BUSES, 'virtio'), format, ...(k.encrypted && format === 'qcow2' ? { encrypted: true } : {}), ...(k.inWsl === true ? { inWsl: true } : {}) };
 }
 
 /* ---------------- Internal networks (#7) ---------------- */

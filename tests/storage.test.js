@@ -79,3 +79,48 @@ test('cleanup: the macOS engine goes only when no macOS VM is left', async () =>
   assert.strictEqual(removed, 1);
   assert.strictEqual(S.report(m).engine, null);
 });
+
+test('disk inside WSL: both paths, moved with snapshots intact and back, nothing lost when the copy fails', async () => {
+  const W = require('../server/wsl');
+  assert.strictEqual(W.toWslPath(W.windowsDiskPath('hostwerk-vms', 'mac', 'disk0.qcow2')), '/var/lib/hostwerk-vms/mac/disk0.qcow2');
+  assert.ok(W.windowsDiskPath('d', 'mac', 'disk0.qcow2').startsWith(['', '', 'wsl.localhost', 'd', 'var', 'lib', 'hostwerk-vms', 'mac', ''].join(String.fromCharCode(92))));
+  const calls = [];
+  const m = fake({ wsl: { distro: 'd', exec: async (a) => { calls.push(a.join(' ')); if (a[0] === 'rm') fs.rmSync(path.join(inside, 'mac'), { recursive: true, force: true }); else fs.mkdirSync(path.join(inside, 'mac'), { recursive: true }); return { code: 0 }; } } });
+  const inside = fs.mkdtempSync(path.join(os.tmpdir(), 'hwvms-inwsl-'));
+  m.wslPathOf = (id, file) => path.join(inside, id, file); // stands in for \wsl.localhost
+  let broken = false;
+  Object.assign(m, { platform: 'win32', requireStopped: () => {}, macEngine: async () => ({ ready: true }), qhost: { diskInfo: async () => { if (broken) throw new Error('damaged'); return {}; } },
+    runJob: (title, fn) => fn({ status: () => {}, progress: () => {} }), withBusy: (id, what, fn) => fn() });
+  m.save = (v) => { m.vms.set(v.id, v); };
+  addVm(m, 'mac', { osType: 'macos', disks: [{ id: 'disk0', file: 'disk0.qcow2' }] });
+  const here = path.join(m.root, 'mac', 'disk0.qcow2');
+  const there = path.join(inside, 'mac', 'disk0.qcow2');
+  broken = true;
+  await assert.rejects(m.moveDisks('mac', { inWsl: true }), /damaged/);
+  assert.ok(fs.existsSync(here) && !fs.existsSync(there) && !fs.existsSync(`${there}.moving`) && !m.get('mac').disks[0].inWsl);
+  broken = false;
+  await m.moveDisks('mac', { inWsl: true });
+  assert.ok(!fs.existsSync(here) && fs.statSync(there).size === 1000 && m.get('mac').disks[0].inWsl === true);
+  assert.strictEqual(m.diskFile(m.get('mac'), m.get('mac').disks[0]), there);
+  assert.throws(() => m.copyDir('mac'), /inside WSL/);
+  assert.ok(S.report(m).vms[0].bytes >= 1000);
+  assert.throws(() => m.moveDisks('mac', { inWsl: true }), /there already/);
+  await m.moveDisks('mac', { inWsl: false });
+  assert.ok(fs.statSync(here).size === 1000 && !fs.existsSync(there) && !('inWsl' in m.get('mac').disks[0]));
+  await m.moveDisks('mac', { inWsl: true });
+  await m.remove('mac');
+  assert.ok(!fs.existsSync(path.join(inside, 'mac')) && calls.some((c) => c === 'rm -rf /var/lib/hostwerk-vms/mac'));
+});
+
+test('disk inside WSL: macOS only, QEMU opens it by its Linux path', () => {
+  const S2 = require('../server/spec');
+  const { buildArgs } = require('../server/qemu-args');
+  const base = { name: 'm', id: 'm', osType: 'macos', macos: { version: 'sequoia', opencore: 'opencore.qcow2', recovery: null }, disks: [{ id: 'disk0', file: 'disk0.qcow2', bus: 'sata', inWsl: true }] };
+  const mac = S2.cleanVm(base, { host: { cpus: 8, memoryMb: 32000 } });
+  assert.strictEqual(mac.disks[0].inWsl, true);
+  const a = buildArgs({ ...mac, id: 'm' }, { dir: ['C:', 'v', 'm'].join(String.fromCharCode(92)), accel: ['kvm'], firmware: { code: '/fw' }, ports: { qmp: 1 }, platform: 'linux', mapPath: require('../server/wsl').toWslPath }).join(' ');
+  assert.ok(a.includes('file=/var/lib/hostwerk-vms/m/disk0.qcow2,format=qcow2'));
+  assert.ok(a.includes('file=/mnt/c/v/m/opencore.qcow2'));
+  const linux = S2.cleanVm({ name: 'l', osType: 'linux', disks: [{ id: 'disk0', file: 'disk0.qcow2', bus: 'virtio', inWsl: true }] }, { host: { cpus: 8, memoryMb: 32000 } });
+  assert.ok(!('inWsl' in linux.disks[0]));
+});

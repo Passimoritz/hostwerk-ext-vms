@@ -292,7 +292,7 @@ class VmManager {
     if (!/^[\x21-\x7e]{8,200}$/.test(k)) throw U.fail(400, 'Disk key: the 64 characters noted down for this VM.');
     const disk = vm.disks.find((d) => d.encrypted);
     if (!disk) throw U.fail(400, 'The disks of this VM are not encrypted.');
-    await this.withKey(vm, (file) => this.qhost.checkKey(path.join(this.dirOf(id), disk.file), file), k).catch((e) => { throw U.fail(400, /password|keyslot/i.test(e.message) ? 'Wrong disk key.' : e.message); });
+    await this.withKey(vm, (file) => this.qhost.checkKey(this.diskFile(this.get(id), disk), file), k).catch((e) => { throw U.fail(400, /password|keyslot/i.test(e.message) ? 'Wrong disk key.' : e.message); });
     if (!this.secrets) throw U.fail(501, 'Encrypted disks need Hostwerk’s secret store.');
     vm.encryption = { format: vm.encryption.format || 'luks', key: this.secrets.seal(k) };
     this.save(vm);
@@ -314,7 +314,7 @@ class VmManager {
       await this.withKey(vm, async (key) => {
         for (const [i, k] of todo.entries()) {
           job.status(U.T('Encrypting disk {n} of {total} …', { n: i + 1, total: todo.length }));
-          const f = path.join(this.dirOf(id), k.file);
+          const f = this.diskFile(this.get(id), k);
           const tmp = `${f}.encrypt`;
           fs.rmSync(tmp, { force: true });
           try { await this.qhost.convert(f, tmp, { destKey: key, onProgress: (p) => job.progress(((i + p / 100) / todo.length) * 98) }); fs.renameSync(tmp, f); } finally { fs.rmSync(tmp, { force: true }); }
@@ -396,10 +396,10 @@ class VmManager {
     const v = this.view(vm);
     v.diskInfo = [];
     for (const k of vm.disks) {
-      const f = path.join(this.dirOf(id), k.file);
+      const f = this.diskFile(this.get(id), k);
       let info = null;
       try { info = await this.qhost.diskInfo(f); } catch { info = null; }
-      v.diskInfo.push({ id: k.id, file: k.file, bus: k.bus, format: k.format, virtualSize: info ? info.virtualSize : null, actualSize: info ? info.actualSize : (fs.existsSync(f) ? fs.statSync(f).size : null), backing: info ? info.backing : null });
+      v.diskInfo.push({ id: k.id, ...(k.inWsl ? { inWsl: true } : {}), file: k.file, bus: k.bus, format: k.format, virtualSize: info ? info.virtualSize : null, actualSize: info ? info.actualSize : (fs.existsSync(f) ? fs.statSync(f).size : null), backing: info ? info.backing : null });
     }
     v.ssh = this.sshInfo(vm);
     v.memory = S.memoryCheck(this.runningMemoryMb(id), vm.memoryMb, this.hostRes.memoryMb);
@@ -650,7 +650,7 @@ class VmManager {
     const id = this.newId(b.name);
     const d = S.defaultsFor(b.osType || 'linux', b.arch);
     const bus = S.BUSES.includes(b.bus) ? b.bus : d.bus;
-    const vm = S.cleanVm({ ...b, id, disks: [{ id: 'disk0', file: 'disk0.qcow2', bus, format: 'qcow2' }] }, { host: this.hostRes, lanAllowed: this.lanAllowed() });
+    const vm = S.cleanVm({ ...b, id, disks: [{ id: 'disk0', file: 'disk0.qcow2', bus, format: 'qcow2', ...(b.source === 'macos' && b.diskInWsl === true && this.platform === 'win32' ? { inWsl: true } : {}) }] }, { host: this.hostRes, lanAllowed: this.lanAllowed() });
     vm.id = id;
     vm.net.mac = U.macFor(id);
     vm.nets = S.cleanNets((vm.nets || []).map((x) => ({ net: x.net, ip: x.ip })), id); // MACs from the final id
@@ -772,7 +772,8 @@ class VmManager {
         // Apple's image is a compressed .dmg – QEMU needs it as a plain disk; a copy per VM, removed after the installation
         await this.qhost.convert(dmg, path.join(dir, 'recovery.qcow2'), { srcFormat: 'dmg', compress: true, onProgress: (p) => job.progress(80 + p * 0.18) });
         vm.macos = { ...vm.macos, recovery: 'recovery.qcow2' };
-        await this.qhost.create(path.join(dir, 'disk0.qcow2'), S.diskBytes(diskGb));
+        if (vm.disks[0].inWsl) await this.wslFolder(vm.id);
+        await this.qhost.create(this.diskFile(vm, vm.disks[0]), S.diskBytes(diskGb));
       } else if (source === 'empty' && wantDrivers) {
         await this.qhost.create(path.join(dir, 'disk0.qcow2'), S.diskBytes(diskGb), { key });
         vm.drivers = await this.ensureDrivers(job, 0, 95);
@@ -784,14 +785,17 @@ class VmManager {
       } else if (source === 'ova') {
         await this.importOva(vm, path.resolve(String(b.file)), job, b);
       } else if (source === 'template') {
-        for (const k of base.disks) await this.qhost.create(path.join(dir, k.file), null, { backing: path.join(this.dirOf(base.id), k.file) });
+        for (const d of vm.disks) delete d.inWsl;
+        for (const k of base.disks) await this.qhost.create(path.join(dir, k.file), null, { backing: this.diskFile(this.get(base.id), k) });
         vm.linkedTo = base.id;
         vm.template = false;
         if (base.cloud) { vm.cloud = base.cloud; vm.ssh = base.ssh; this.writeSeed(vm, { hostname: hostnameFrom(vm.name), user: base.ssh.user, password: b.password || crypto.randomBytes(9).toString('base64url'), sshKeys: b.sshKeys, instanceId: `hw-${vm.id}-${Date.now().toString(36)}` }); }
       } else if (source === 'clone') {
         vm.template = false;
-        if (b.linked) { for (const k of base.disks) await this.qhost.create(path.join(dir, k.file), null, { backing: path.join(this.dirOf(base.id), k.file) }); vm.linkedTo = base.id; }
-        else for (const [i, k] of base.disks.entries()) await this.qhost.convert(path.join(this.dirOf(base.id), k.file), path.join(dir, k.file), { ...(k.encrypted ? { srcKey: key, destKey: key } : {}), onProgress: (p) => job.progress(((i + p / 100) / base.disks.length) * 95) });
+        for (const d of vm.disks) delete d.inWsl; // a copy starts in the VM folder
+        if (b.linked && base.disks.some((d) => d.inWsl)) throw U.fail(409, 'A VM with its disk inside WSL cannot have linked clones – move the disk back first, or make a full copy.');
+        if (b.linked) { for (const k of base.disks) await this.qhost.create(path.join(dir, k.file), null, { backing: this.diskFile(this.get(base.id), k) }); vm.linkedTo = base.id; }
+        else for (const [i, k] of base.disks.entries()) await this.qhost.convert(this.diskFile(this.get(base.id), k), path.join(dir, k.file), { ...(k.encrypted ? { srcKey: key, destKey: key } : {}), onProgress: (p) => job.progress(((i + p / 100) / base.disks.length) * 95) });
         if (base.firmware === 'uefi' && fs.existsSync(path.join(this.dirOf(base.id), 'vars.fd'))) fs.copyFileSync(path.join(this.dirOf(base.id), 'vars.fd'), path.join(dir, 'vars.fd'));
         vm.ssh = base.ssh || null; vm.cloud = base.cloud || null;
       } else if (source === 'vbox') {
@@ -812,6 +816,7 @@ class VmManager {
       return { id: vm.id };
     } catch (e) {
       this.vms.delete(vm.id);
+      if ((vm.disks || []).some((d) => d.inWsl)) await this.wipeWslFolder(vm.id).catch(() => {});
       fs.rmSync(dir, { recursive: true, force: true });
       this.changed(vm.id, 'removed');
       throw e;
@@ -1054,7 +1059,7 @@ class VmManager {
     if (n === undefined) throw U.fail(400, 'At most 8 disks.');
     const disk = { id: `disk${n}`, file: `disk${n}.qcow2`, bus: S.BUSES.includes(bus) ? bus : vm.disks[0] ? vm.disks[0].bus : 'virtio', format: 'qcow2', ...(vm.encryption ? { encrypted: true } : {}) };
     const next = S.cleanVm({ disks: [...vm.disks, disk] }, { prev: vm, host: this.hostRes, lanAllowed: this.lanAllowed() });
-    await this.withKey(vm, (key) => this.qhost.create(path.join(this.dirOf(id), disk.file), S.diskBytes(sizeGb), key ? { key } : undefined));
+    await this.withKey(vm, (key) => this.qhost.create(this.diskFile(this.get(id), disk), S.diskBytes(sizeGb), key ? { key } : undefined));
     this.save(next);
     this.changed(id, 'updated');
     return this.detail(id);
@@ -1065,7 +1070,7 @@ class VmManager {
     const k = vm.disks.find((d) => d.id === diskId);
     if (!k) throw U.fail(404, 'Disk not found.');
     if (Object.keys(vm.snapshots || {}).length) throw U.fail(409, 'Delete the snapshots first – a disk with snapshots cannot grow.');
-    const f = path.join(this.dirOf(id), k.file);
+    const f = this.diskFile(this.get(id), k);
     const info = await this.qhost.diskInfo(f);
     const bytes = S.diskBytes(sizeGb);
     if (bytes <= info.virtualSize) throw U.fail(400, 'Disks can only grow (now {gb} GB).', { gb: Math.round(info.virtualSize / 2 ** 30) });
@@ -1080,7 +1085,7 @@ class VmManager {
     if (!k) throw U.fail(404, 'Disk not found.');
     if (vm.disks.length === 1) throw U.fail(400, 'The last disk cannot be removed.');
     vm.disks = vm.disks.filter((d) => d.id !== diskId);
-    fs.rmSync(path.join(this.dirOf(id), k.file), { force: true });
+    fs.rmSync(this.diskFile(this.get(id), k), { force: true });
     this.save(vm);
     this.changed(id, 'updated');
     return this.detail(id);
@@ -1100,7 +1105,7 @@ class VmManager {
         if (ram && !info.ramSnapshots) throw U.fail(409, 'This accelerator ({accel}) cannot save the memory – take a disk snapshot or shut the VM down.', { accel: info.accel });
         res = await this.rt(id).liveSnapshot(n, { ram });
       } else {
-        await this.withKey(vm, async (key) => { for (const k of vm.disks.filter((d) => d.format === 'qcow2')) await this.qhost.snapshot(path.join(this.dirOf(id), k.file), 'create', n, ...kx(k, key)); });
+        await this.withKey(vm, async (key) => { for (const k of vm.disks.filter((d) => d.format === 'qcow2')) await this.qhost.snapshot(this.diskFile(this.get(id), k), 'create', n, ...kx(k, key)); });
       }
       vm.snapshots = { ...(vm.snapshots || {}), [n]: { label: String(note || '').slice(0, 200), createdAt: Date.now(), parent: vm.currentSnapshot || null, ram: res.ram, live: running, frozen: res.frozen, ...(auto ? { auto: true } : {}) } };
       vm.currentSnapshot = n;
@@ -1118,7 +1123,7 @@ class VmManager {
         if (!s.ram) throw U.fail(409, 'Shut the VM down first to restore a disk snapshot.');
         await this.rt(id).qmp.hmp(`loadvm ${name}`, 600000);
       } else {
-        await this.withKey(vm, async (key) => { for (const k of vm.disks.filter((d) => d.format === 'qcow2')) await this.qhost.snapshot(path.join(this.dirOf(id), k.file), 'apply', name, ...kx(k, key)); });
+        await this.withKey(vm, async (key) => { for (const k of vm.disks.filter((d) => d.format === 'qcow2')) await this.qhost.snapshot(this.diskFile(this.get(id), k), 'apply', name, ...kx(k, key)); });
         if (s.ram) vm.resumeFrom = name; // the next start continues with the saved memory
       }
       vm.currentSnapshot = name;
@@ -1133,7 +1138,7 @@ class VmManager {
     return this.withBusy(id, 'Deleting a snapshot', async () => {
       if (this.isRunning(id)) {
         if (vm.snapshots[name].ram) await this.rt(id).qmp.hmp(`delvm ${name}`, 600000); else await this.rt(id).liveSnapshotDelete(name);
-      } else await this.withKey(vm, async (key) => { for (const k of vm.disks.filter((d) => d.format === 'qcow2')) await this.qhost.snapshot(path.join(this.dirOf(id), k.file), 'delete', name, ...kx(k, key)).catch((e) => { if (!/not found|Can't find/i.test(e.message)) throw e; }); });
+      } else await this.withKey(vm, async (key) => { for (const k of vm.disks.filter((d) => d.format === 'qcow2')) await this.qhost.snapshot(this.diskFile(this.get(id), k), 'delete', name, ...kx(k, key)).catch((e) => { if (!/not found|Can't find/i.test(e.message)) throw e; }); });
       const parent = vm.snapshots[name].parent;
       delete vm.snapshots[name];
       for (const s of Object.values(vm.snapshots)) if (s.parent === name) s.parent = parent; // children move up
@@ -1150,6 +1155,7 @@ class VmManager {
     const vm = this.get(id);
     if (on) {
       this.requireStopped(id, 'turn it into a template');
+      if (vm.disks.some((d) => d.inWsl)) throw U.fail(409, 'A VM with its disk inside WSL cannot have linked clones – move the disk back first, or make a full copy.');
       if (vm.linkedTo) throw U.fail(409, 'A linked clone cannot become a template – make a full copy first.');
       if (vm.encryption) throw U.fail(409, 'Encrypted VMs cannot become templates – linked clones would need the key of this VM.');
       if (Object.keys(vm.snapshots || {}).length) throw U.fail(409, 'Delete the snapshots first – a template is a fixed state.');
@@ -1176,11 +1182,68 @@ class VmManager {
         throw U.fail(500, 'Not everything of this VM could be deleted: {path} ({text}). Close programs that use these files and delete the VM again.', { path: p, text: e.code || e.message });
       }
     };
+    if ((vm.disks || []).some((d) => d.inWsl)) await this.wipeWslFolder(id);
     wipe(this.dirOf(id));
     if (backups) wipe(this.backupDir(id));
     this.vms.delete(vm.id);
     this.changed(id, 'removed');
     return { ok: true, backupsKept: this.listBackups(id).length };
+  }
+
+  /* ---------------- Disks inside WSL (macOS, optional) ---------------- */
+  /** The file of a disk as this PC opens it: in the VM folder, or in Hostwerk's WSL distribution. */
+  diskFile(vm, k) { return k.inWsl && this.wsl ? this.wslPathOf(vm.id, k.file) : path.join(this.dirOf(vm.id), k.file); }
+  wslPathOf(id, file) { return require('./wsl').windowsDiskPath(this.wsl.distro, U.checkId(id), file); }
+  async wslFolder(id) {
+    const r = await this.wsl.exec(['mkdir', '-p', `${require('./wsl').DISK_DIR}/${U.checkId(id)}`]);
+    if (r.code !== 0) throw new Error(U.T('WSL did not answer – the disk folder could not be created.'));
+  }
+  async wipeWslFolder(id) {
+    const r = await this.wsl.exec(['rm', '-rf', `${require('./wsl').DISK_DIR}/${U.checkId(id)}`]);
+    if (r.code !== 0) throw U.fail(500, 'The disk inside WSL could not be deleted – try again.');
+  }
+  /**
+   * Moves the disks of a switched-off macOS VM into WSL or back. The file is copied (snapshots stay in it), compared,
+   * and only then the old one is deleted – a copy that fails leaves everything as it was.
+   */
+  moveDisks(id, { inWsl } = {}) {
+    const vm = this.get(id);
+    if (vm.osType !== 'macos' || this.platform !== 'win32' || !this.wsl) throw U.fail(409, 'Only macOS VMs on Windows can keep their disk inside WSL.');
+    this.requireStopped(id, 'move its disk');
+    const to = inWsl === true;
+    const todo = vm.disks.filter((k) => !!k.inWsl !== to);
+    if (!todo.length) throw U.fail(400, 'The disk is there already.');
+    return this.runJob(U.T('Move the disk of “{name}”', { name: vm.name }), (job) => this.withBusy(id, 'Moving the disk', async () => {
+      if (!(await this.macEngine()).ready) await this.ensureMacEngine(job);
+      if (to) await this.wslFolder(id);
+      for (const [i, k] of todo.entries()) {
+        const from = this.diskFile(this.get(id), k);
+        const dest = this.diskFile(this.get(id), { ...k, inWsl: to });
+        const size = fs.statSync(from).size;
+        // both places live on the drive of the VM folder (WSL keeps its own disk there)
+        let free = null;
+        try { const s = fs.statfsSync(this.root); free = s.bavail * s.bsize; } catch { /* unknown */ }
+        if (free != null && free < size + 2 * 2 ** 30) throw U.fail(409, 'Not enough free space to move the disk: it needs {gb} GB.', { gb: Math.ceil(size / 2 ** 30) + 2 });
+        const tmp = `${dest}.moving`;
+        job.status(U.T('Copying disk {n} of {total} …', { n: i + 1, total: todo.length }));
+        fs.rmSync(tmp, { force: true });
+        try {
+          let done = 0;
+          await require('stream/promises').pipeline(fs.createReadStream(from, { highWaterMark: 4 << 20 }), async function* count(source) {
+            for await (const c of source) { done += c.length; job.progress(((i + done / size) / todo.length) * 97); yield c; }
+          }, fs.createWriteStream(tmp));
+          if (fs.statSync(tmp).size !== size) throw new Error(U.T('The copy of the disk is incomplete – nothing was changed.'));
+          await this.qhost.diskInfo(tmp); // the copy opens as a disk
+          fs.renameSync(tmp, dest);
+        } finally { fs.rmSync(tmp, { force: true }); }
+        const now = this.get(id);
+        this.save({ ...now, disks: now.disks.map((d) => { if (d.id !== k.id) return d; const { inWsl: was, ...rest } = d; return to ? { ...rest, inWsl: true } : rest; }) });
+        fs.rmSync(from, { force: true });
+      }
+      if (!to) await this.wipeWslFolder(id).catch(() => {});
+      this.changed(id, 'updated');
+      return { inWsl: to };
+    }));
   }
 
   /* ---------------- Backups ---------------- */
@@ -1212,7 +1275,7 @@ class VmManager {
         // Encrypted disks stay encrypted in the backup (same key; qcow2 cannot compress them)
         await this.withKey(vm, async (key) => {
           for (const [i, k] of vm.disks.entries()) {
-            const src = path.join(this.dirOf(id), k.file);
+            const src = this.diskFile(this.get(id), k);
             const out = path.join(dest, `${k.id}.qcow2`);
             job.status(U.T('Backing up disk {n} of {total} …', { n: i + 1, total: vm.disks.length }));
             if (running) await this.liveBackup(id, k, out, (p) => job.progress(((i + p / 100) / vm.disks.length) * 98), key);
@@ -1235,7 +1298,7 @@ class VmManager {
   async liveBackup(id, disk, out, onProgress, key = null) {
     const r = this.rt(id);
     const q = r.needQmp();
-    const info = await this.qhost.diskInfo(path.join(this.dirOf(id), disk.file));
+    const info = await this.qhost.diskInfo(this.diskFile(this.get(id), disk));
     await this.qhost.create(out, info.virtualSize, ...kx(disk, key));
     const node = `hwbk-${disk.id}-${Date.now().toString(36)}`;
     const jobId = `job-${node}`;
@@ -1277,13 +1340,16 @@ class VmManager {
       await this.withKey(saved, async (key) => {
         for (const [i, k] of saved.disks.entries()) {
           job.status(U.T('Restoring disk {n} of {total} …', { n: i + 1, total: saved.disks.length }));
-          const tmp = path.join(this.dirOf(id), `${k.file}.restore`);
+          const here = vm.disks.find((d) => d.id === k.id) || { ...k, inWsl: false }; // the disk stays where it is now
+          const target = this.diskFile(vm, { ...k, inWsl: !!here.inWsl });
+          const tmp = `${target}.restore`;
           await this.qhost.convert(path.join(src, `${k.id}.qcow2`), tmp, { ...(k.encrypted ? { srcKey: key, destKey: key } : {}), onProgress: (p) => job.progress(((i + p / 100) / saved.disks.length) * 98) });
-          fs.renameSync(tmp, path.join(this.dirOf(id), k.file));
+          fs.renameSync(tmp, target);
         }
       });
       for (const extra of ['vars.fd', 'seed.iso', ...(saved.macos ? [saved.macos.opencore] : [])]) if (fs.existsSync(path.join(src, extra))) fs.copyFileSync(path.join(src, extra), path.join(this.dirOf(id), extra));
-      const next = { ...saved, name: vm.name, snapshots: {}, currentSnapshot: null, linkedTo: null };
+      const disks = saved.disks.map(({ inWsl, ...k }) => ({ ...k, ...((vm.disks.find((d) => d.id === k.id) || {}).inWsl ? { inWsl: true } : {}) }));
+      const next = { ...saved, disks, name: vm.name, snapshots: {}, currentSnapshot: null, linkedTo: null };
       delete next.resumeFrom;
       this.save(next);
       this.changed(id, 'restored');
@@ -1309,7 +1375,7 @@ class VmManager {
     if (fs.existsSync(target)) throw U.fail(409, 'The file exists already: {path}', { path: target });
     return this.runJob(U.T('Export disk of “{name}”', { name: vm.name }), (job) => this.withBusy(id, 'Exporting', async () => {
       // An encrypted disk is exported decrypted – other programs (VirtualBox, VMware …) cannot read QEMU's encryption
-      await this.withKey(vm, (key) => this.qhost.convert(path.join(this.dirOf(id), k.file), target, { to: format === 'vhd' ? 'vpc' : format, ...(k.encrypted ? { srcKey: key } : {}), onProgress: (p) => job.progress(p) }));
+      await this.withKey(vm, (key) => this.qhost.convert(this.diskFile(this.get(id), k), target, { to: format === 'vhd' ? 'vpc' : format, ...(k.encrypted ? { srcKey: key } : {}), onProgress: (p) => job.progress(p) }));
       return { path: target, decrypted: !!k.encrypted };
     }));
   }
@@ -1335,7 +1401,7 @@ class VmManager {
       try {
         const disks = [];
         for (const [i, k] of vm.disks.entries()) {
-          const src = path.join(this.dirOf(id), k.file);
+          const src = this.diskFile(this.get(id), k);
           const file = `${base}-disk${i + 1}.vmdk`;
           job.status(U.T('Converting disk {n} …', { n: i + 1 }));
           const info = await this.qhost.diskInfo(src).catch(() => null);
@@ -1519,7 +1585,7 @@ class VmManager {
     if (Object.keys(vm.snapshots || {}).length) throw U.fail(409, 'Delete the snapshots first – compacting rewrites the disk.');
     if (vm.linkedTo || [...this.vms.values()].some((x) => x.linkedTo === id)) throw U.fail(409, 'Linked clones and templates with clones cannot be compacted.');
     return this.runJob(U.T('Compact disk of “{name}”', { name: vm.name }), (job) => this.withBusy(id, 'Compacting', async () => {
-      const f = path.join(this.dirOf(id), k.file);
+      const f = this.diskFile(this.get(id), k);
       const before = fs.statSync(f).size;
       const tmp = `${f}.compact`;
       fs.rmSync(tmp, { force: true });
@@ -1553,7 +1619,7 @@ class VmManager {
     const next = S.cleanVm({ disks: [...vm.disks, disk] }, { prev: vm, host: this.hostRes, lanAllowed: this.lanAllowed() });
     return this.runJob(U.T('Attach disk to “{name}”', { name: vm.name }), (job) => this.withBusy(id, 'Attaching a disk', async () => {
       // In an encrypted VM the copy is encrypted, too
-      await this.withKey(vm, (key) => this.qhost.convert(src, path.join(this.dirOf(id), disk.file), { srcFormat: formatOf(src), ...(key ? { destKey: key } : {}), onProgress: (p) => job.progress(p) }));
+      await this.withKey(vm, (key) => this.qhost.convert(src, this.diskFile(this.get(id), disk), { srcFormat: formatOf(src), ...(key ? { destKey: key } : {}), onProgress: (p) => job.progress(p) }));
       this.save({ ...this.get(id), disks: next.disks });
       this.changed(id, 'updated');
       return { disk: disk.id };
@@ -1567,6 +1633,7 @@ class VmManager {
    */
   copyDir(id) {
     const vm = this.get(id);
+    if (vm.disks.some((d) => d.inWsl)) throw U.fail(409, 'The disk of this VM lies inside WSL and is not part of its folder – move it back to the VM folder first (Hardware → Disks).');
     if (this.isRunning(id)) throw U.fail(409, 'Shut the VM down first to {what}.', { what: U.T('move it') });
     if (this.busy.has(id)) throw U.fail(409, 'The VM is busy: {what}.', { what: U.T(this.busy.get(id)) });
     if (vm.creating || vm.broken) throw U.fail(409, 'The VM is still being created.');

@@ -75,6 +75,7 @@ function routes(router, m) {
   // Load of the last minutes for a VM whose QEMU runs inside WSL (Hostwerk's own /stats is that of wsl.exe there)
   router.get('/vms/:id/stats', h((req) => { const r = m.runtimes.get(m.get(req.params.id).id); if (r && r.viaWsl && r.isRunning()) r.wslStats(); return (r && r.wslHistory) || []; }));
   router.get('/vms/:id/macos/progress', h((req) => m.macInstallProgress(req.params.id)));
+  router.post('/vms/:id/macos/disk-location', h((req) => job(m.moveDisks(req.params.id, { inWsl: body(req).inWsl === true }))));
   router.get('/vms/:id/macos/helper', h((req) => m.macHelper(req.params.id)));
   router.post('/vms/:id/macos/remove-installer', h((req) => m.removeMacInstaller(req.params.id)));
   for (const a of ['pause', 'resume', 'reset', 'combo', 'type']) router.post(`/vms/:id/${a}`, h((req) => m.control(req.params.id, a, body(req))));

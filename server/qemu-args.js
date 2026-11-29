@@ -122,13 +122,16 @@ function buildArgs(vm, opts) {
   const enc = (vm.disks || []).some((k) => k.encrypted);
   if (enc && !keyFile) throw Object.assign(new Error('The key of the encrypted disk is missing.'), { status: 409 });
   if (enc) add('-object', `secret,id=hwkey0,file=${qesc(mp(keyFile))}`);
+  // virtio disks get a thread of their own: disk work no longer waits in QEMU's main loop, which also draws the screen
+  const ioThread = !mac && (vm.disks || []).some((k) => k.bus !== 'sata' && k.bus !== 'nvme');
+  if (ioThread) add('-object', 'iothread,id=hwio');
   for (const k of vm.disks || []) {
     const crypt = k.encrypted ? ',encrypt.format=luks,encrypt.key-secret=hwkey0' : '';
-    add('-drive', `if=none,id=${k.id},file=${file(k.file)},format=${k.format || 'qcow2'}${crypt},cache=writeback,discard=unmap,detect-zeroes=unmap${throttle(vm.limits)}`);
+    add('-drive', `if=none,id=${k.id},file=${k.inWsl ? qesc(require('./wsl').linuxDiskPath(vm.id, k.file)) : file(k.file)},format=${k.format || 'qcow2'}${crypt},cache=writeback,discard=unmap,detect-zeroes=unmap${throttle(vm.limits)}`);
     const bi = `bootindex=${boot++}`;
     if (k.bus === 'sata') add('-device', `ide-hd,drive=${k.id},bus=ide.${sata++},${bi}`);
     else if (k.bus === 'nvme') add('-device', `nvme,drive=${k.id},serial=hw-${k.id},${bi}`);
-    else add('-device', `virtio-blk-pci,drive=${k.id},${bi}`);
+    else add('-device', `virtio-blk-pci,drive=${k.id},${bi},iothread=hwio`);
   }
   // Apple's recovery image (the installer) – a plain disk, as on a Mac's recovery partition
   if (mac && vm.macos.recovery) {

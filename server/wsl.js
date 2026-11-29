@@ -28,11 +28,21 @@ const PATH_LINE = 'export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin
 function toWslPath(p) {
   const s = String(p || '');
   if (s.startsWith('/')) return s; // already a path inside WSL
+  const inside = /^\\\\(?:wsl\.localhost|wsl\$)\\[^\\]+(\\.*)$/i.exec(s);
+  if (inside) return inside[1].replace(/\\/g, '/');
   const m = /^([A-Za-z]):[\\/]*(.*)$/.exec(s);
   if (!m) throw U.fail(400, 'This path cannot be used from WSL: {path}', { path: s });
   const rest = m[2].replace(/\\/g, '/');
   return `/mnt/${m[1].toLowerCase()}${rest ? `/${rest}` : ''}`;
 }
+
+/*
+ * Disks kept inside Hostwerk's distribution (optional for macOS VMs): QEMU reads them without the bridge to the Windows
+ * drive. Windows reaches the same file through \\wsl.localhost\<distribution>\… (qemu-img, backups, the move back).
+ */
+const DISK_DIR = '/var/lib/hostwerk-vms';
+const linuxDiskPath = (vmId, file) => `${DISK_DIR}/${vmId}/${file}`;
+const windowsDiskPath = (distro, vmId, file) => ['', '', 'wsl.localhost', distro, ...linuxDiskPath(vmId, file).split('/').filter(Boolean)].join('\\');
 
 /** One word for sh: in single quotes, a quote inside as '\'' . */
 function shq(s) { return `'${String(s).replace(/'/g, "'\\''")}'`; }
@@ -140,4 +150,4 @@ class WslHost {
   }
 }
 
-module.exports = { parseProcStat, WslHost, toWslPath, shq, clean, parseDistros, parseProbe, startScript, DISTRO, PACKAGES, FIRMWARE_CODE };
+module.exports = { DISK_DIR, linuxDiskPath, windowsDiskPath, parseProcStat, WslHost, toWslPath, shq, clean, parseDistros, parseProbe, startScript, DISTRO, PACKAGES, FIRMWARE_CODE };

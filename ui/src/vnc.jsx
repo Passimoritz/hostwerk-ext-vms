@@ -4,7 +4,8 @@ import * as hwApi from '@hostwerk/api';
 import { Btn, promptDialog, toast } from '@hostwerk/ui';
 import { t } from '@hostwerk/i18n';
 import RFB from '@novnc/novnc';
-import { ComboMenu, ReleaseButton, KeyboardInfo, ClipboardSwitch, useKeyboardLock, useClipboardPref, useClipboardInfo, useServerClipboard, releaseTap, readHostClipboard, writeHostClipboard, typeClipboard } from './keyboard';
+import { ComboMenu, ReleaseButton, KeyboardInfo, ClipboardSwitch, useKeyboardLock, useClipboardPref, useClipboardInfo, useServerClipboard, releaseTap, readHostClipboard, writeHostClipboard, typeClipboard, useMacKeys, MacKeysSwitch } from './keyboard';
+import { keysymOf } from './mackeys.mjs';
 
 /*
  * The VM's screen over VNC (noVNC) – fluid, with the guest's own cursor. The browser talks to /ws/vms/<id>/vnc, which
@@ -53,6 +54,7 @@ export function VncScreen({ vm, onFallback, onClipboard, active = true, viewOnly
   const locked = useKeyboardLock(focused && !viewOnly);
   const clipInfo = useClipboardInfo(vm && vm.id, clipOn && active && !viewOnly);
   const base = `/vms/${vm.id}`;
+  const macKeys = useMacKeys(vm);
   // Linux under Wayland: spice-vdagent cannot reach the clipboard – the guest agent carries it (server/guest-clipboard.js)
   const agentWay = clipInfo.mode === 'agent';
   const agentWayRef = useRef(agentWay);
@@ -96,6 +98,9 @@ export function VncScreen({ vm, onFallback, onClipboard, active = true, viewOnly
       rfb.clipViewport = false;
       rfb.focusOnClick = true;
       rfb.viewOnly = !!viewOnly;
+      // QEMU sits on this PC: no need to squeeze the picture – less work for the VM's process, sharper screen
+      rfb.qualityLevel = 9;
+      rfb.compressionLevel = 0;
       rfb.background = 'transparent';
       rfb.addEventListener('connect', () => {
         everConnected = true; retries = 0;
@@ -154,7 +159,14 @@ export function VncScreen({ vm, onFallback, onClipboard, active = true, viewOnly
       if (!viewOnly) hwApi.post(`${base}/input`, { events: [{ t: 'r' }] }).catch(() => {});
     };
     // capture phase on the container: sees the keys before noVNC's canvas, without taking them away
-    const key = (e) => { if (tap(e) && rfbRef.current) rfbRef.current.blur(); };
+    const key = (e) => {
+      if (tap(e) && rfbRef.current) { rfbRef.current.blur(); return; }
+      // macOS: translated keys go out here and never reach noVNC's own handler
+      const out = macKeys.translate && !viewOnly && rfbRef.current ? macKeys.translate(e) : null;
+      if (!out) return;
+      e.preventDefault(); e.stopPropagation();
+      for (const k of out) rfbRef.current.sendKey(keysymOf(k.code), k.code, k.down);
+    };
     el.addEventListener('focusin', fin);
     el.addEventListener('focusout', fout);
     el.addEventListener('keydown', key, true);
@@ -163,7 +175,7 @@ export function VncScreen({ vm, onFallback, onClipboard, active = true, viewOnly
       el.removeEventListener('focusin', fin); el.removeEventListener('focusout', fout);
       el.removeEventListener('keydown', key, true); el.removeEventListener('keyup', key, true);
     };
-  }, [base, viewOnly]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [base, viewOnly, macKeys.translate]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Back from another window (Alt+Tab) with the screen still focused: this PC's clipboard may have changed
   useEffect(() => {
@@ -240,6 +252,7 @@ export function VncScreen({ vm, onFallback, onClipboard, active = true, viewOnly
         <div className="grow" />
         <div className="row-tight">
           {!viewOnly && !mac && <ClipboardSwitch on={clipOn} onChange={setClipOn} info={clipInfo} />}
+          {!viewOnly && mac && <MacKeysSwitch keys={macKeys} />}
           {!viewOnly && <ComboMenu disabled={!connected} onCombo={combo} onTypeClipboard={() => typeClipboard(base)} onTypeText={typeText} />}
           {!viewOnly && <Btn className="btn ghost xs" icon={ClipboardPaste} disabled={!connected} onClick={paste} title="Send this PC's clipboard to the VM">Paste</Btn>}
           <Btn className="btn ghost xs" icon={Camera} disabled={!connected} onClick={shot} title="Save screenshot">Screenshot</Btn>

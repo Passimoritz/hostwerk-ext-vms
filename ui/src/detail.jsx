@@ -532,6 +532,14 @@ function Hardware({ vm, on, reload }) {
     const r = await run(() => post(`/vms/${vm.id}/disks/${d.id}/compact`, { compress: plain && a.checked }));
     if (r && r.job) { const j = await waitJob(r.job).catch((e) => { toast.error(e.message); return null; }); if (j && j.result) toast.success(t('Compacted: {saved} given back', { saved: fmtBytes(j.result.saved) })); reload({ silent: true }); }
   };
+  // macOS on Windows: the disk may live inside WSL (faster writing) – with the way back
+  const move = async (toWsl) => {
+    if (!(await confirmDialog({ title: toWsl ? t('Move the disk into WSL?') : t('Move the disk back to the VM folder?'),
+      text: toWsl ? t('Writing gets faster, saving at once a bit slower. The disk then lives only inside Hostwerk’s WSL distribution: if that is removed or damaged, the disk is gone – keep backups. While moving, the space is needed twice, and WSL does not give freed space back by itself. You can move it back at any time.') : t('The disk is copied back into the VM folder – this takes as long as copying a file of its size. WSL does not give the freed space back by itself.'),
+      confirm: t('Move') }))) return;
+    const r = await run(() => post(`/vms/${vm.id}/macos/disk-location`, { inWsl: toWsl }));
+    if (r && r.job) { await waitJob(r.job).then(() => toast.success(t('Disk moved'))).catch((e) => toast.error(e.message)); reload({ silent: true }); }
+  };
   const attach = async () => {
     const p = canPickPath() ? await pickPath({ mode: 'file', title: t('Choose a disk image'), filters: [{ name: 'Disk', extensions: ['qcow2', 'vdi', 'vmdk', 'vhd', 'vhdx', 'img', 'raw'] }] }) : await promptDialog({ title: t('Attach a disk'), label: t('Path'), value: '' });
     if (!p) return;
@@ -579,7 +587,8 @@ function Hardware({ vm, on, reload }) {
           {(vm.diskInfo || []).map((d) => (
             <div key={d.id} className="list-row-item">
               <HardDrive size={16} aria-hidden="true" />
-              <div className="grow"><div className="list-row-title">{d.id} <span className="badge">{d.bus}</span>{d.backing && <span className="badge">{t('linked')}</span>}</div><div className="list-row-sub small muted">{t('{used} used of {size}', { used: gb(d.actualSize), size: gb(d.virtualSize) })} · <span className="mono">{d.file}</span></div></div>
+              <div className="grow"><div className="list-row-title">{d.id} <span className="badge">{d.bus}</span>{d.backing && <span className="badge">{t('linked')}</span>}{d.inWsl && <span className="badge accent">{t('inside WSL')}</span>}</div><div className="list-row-sub small muted">{t('{used} used of {size}', { used: gb(d.actualSize), size: gb(d.virtualSize) })} · <span className="mono">{d.file}</span></div></div>
+              {mac && navigator.platform.startsWith('Win') && <Btn className="btn xs" disabled={off} onClick={() => move(!d.inWsl)}>{d.inWsl ? t('Move to the VM folder …') : t('Move into WSL …')}</Btn>}
               <Btn className="btn xs" disabled={off || !!d.backing} onClick={() => compact(d)} title={d.backing ? t('Linked disks cannot be compacted') : undefined}>Compact …</Btn>
               <Btn className="btn xs" disabled={off} onClick={() => grow(d)}>Enlarge …</Btn>
               {(vm.diskInfo || []).length > 1 && <Btn className="btn xs ghost" icon={Trash2} disabled={off} onClick={() => dropDisk(d)} aria-label={t('Remove')} />}
