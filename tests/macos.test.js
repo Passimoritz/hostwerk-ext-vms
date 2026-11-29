@@ -535,3 +535,20 @@ test('wsl: KVM is loaded before it is looked for – newer WSL kernels bring it 
   await w.info();
   assert.ok(probe.indexOf('modprobe kvm_amd') >= 0 && probe.indexOf('modprobe kvm_amd') < probe.indexOf('echo KVM=1'));
 });
+
+test('macos: the status says whether the shutdown service answers – the buttons are greyed out while it does not', async () => {
+  const { Runtime } = require('../server/runtime');
+  let answer = '';
+  let changes = 0;
+  const r = Object.create(Runtime.prototype);
+  Object.assign(r, { vm: { id: 'm', osType: 'macos' }, ports: { qga: 1 }, detached: false, proc: { isRunning: () => true, info: () => ({ state: 'running' }) }, macHelper: async () => answer, onChange: () => { changes++; }, wsl: null });
+  await r.pollAgent();
+  assert.strictEqual(r.status().macShutdown, false);
+  answer = 'hostwerk 26.7.3';
+  await r.pollAgent();
+  assert.strictEqual(r.status().macShutdown, true);
+  assert.strictEqual(changes, 2);
+  clearTimeout(r.agentTimer);
+  r.vm = { id: 'l', osType: 'linux' };
+  assert.ok(!('macShutdown' in r.status()));
+});

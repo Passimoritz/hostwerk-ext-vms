@@ -1,4 +1,7 @@
 {
+  "OpenCore (macOS boot disk)": "OpenCore (Startlader für macOS)",
+  "Type the clipboard": "Zwischenablage tippen",
+  "Not possible right now: the shutdown service in macOS does not answer – macOS is still starting or installing, or the service is not set up (see “macOS” on the overview). Use the Apple menu in macOS, or “Power off”.": "Gerade nicht möglich: Der Dienst zum Herunterfahren in macOS antwortet nicht – macOS startet oder installiert noch, oder der Dienst ist nicht eingerichtet (siehe „macOS“ in der Übersicht). Nutze das Apple-Menü in macOS oder „Ausschalten“.",
   "Load the ISO from Microsoft’s page, then choose the file here.": "Lade die ISO von Microsofts Seite und wähle die Datei dann hier aus.",
   "Create new": "Neu anlegen",
   "Take over": "Übernehmen",
@@ -1337,7 +1340,6 @@
   "No internal network yet – it connects VMs of this PC with each other (e.g. web server and database).": "Noch kein internes Netzwerk – es verbindet VMs dieses PCs untereinander (z. B. Webserver und Datenbank).",
   "Address in the VM": "Adresse in der VM",
   "Router and this PC": "Router und dieser PC",
-  "This is not a macOS VM.": "Das ist keine macOS-VM.",
   "about {n} hours": "etwa {n} Stunden",
   "about {n} minutes": "etwa {n} Minuten",
   "under 2 minutes": "unter 2 Minuten",

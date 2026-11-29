@@ -154,6 +154,8 @@ function VmCard({ vm, reload, onFromTemplate, dupName = false }) {
   // while it runs the card shows what the VM uses right now; the size is in the tooltip
   const stats = st === 'running' && vm.status ? vm.status.stats : null;
   const up = on && vm.status && vm.status.startedAt ? since(vm.status.startedAt) : null;
+  const noShutdown = vm.status && vm.status.macShutdown === false
+    ? t('Not possible right now: the shutdown service in macOS does not answer – macOS is still starting or installing, or the service is not set up (see “macOS” on the overview). Use the Apple menu in macOS, or “Power off”.') : null;
   return (
     <div className={`card svc-card vm-card ${s.pill}`} onClick={() => go(vm.id)} onContextMenu={(e) => vmMenu(e, vm, { reload })} title={t('Right-click for more actions')}>
       <div className="svc-top">
@@ -183,8 +185,9 @@ function VmCard({ vm, reload, onFromTemplate, dupName = false }) {
             : !on ? <Btn className="sm primary" icon={Play} busy={busy === 'start'} disabled={vm.broken} onClick={() => act('start')}>Start</Btn>
               : <>
                 {st === 'paused' && <Btn className="sm primary" icon={Play} busy={busy === 'resume'} onClick={() => act('resume')}>Resume</Btn>}
-                <Btn className="sm" icon={Square} busy={busy === 'stop'} disabled={st === 'stopping'} onClick={() => act('stop')}>Shut down</Btn>
-                <Btn className="sm ghost" icon={RotateCw} busy={busy === 'restart'} disabled={st !== 'running' && st !== 'paused'} title={t('Restart – shuts the system down cleanly and starts it again')} aria-label={t('Restart')} onClick={() => act('restart')} />
+                {/* the span carries the hint: a disabled button shows none of its own */}
+                <span title={noShutdown || undefined}><Btn className="sm" icon={Square} busy={busy === 'stop'} disabled={st === 'stopping' || !!noShutdown} onClick={() => act('stop')}>Shut down</Btn></span>
+                <span title={noShutdown || undefined}><Btn className="sm ghost" icon={RotateCw} busy={busy === 'restart'} disabled={(st !== 'running' && st !== 'paused') || !!noShutdown} title={noShutdown ? undefined : t('Restart – shuts the system down cleanly and starts it again')} aria-label={t('Restart')} onClick={() => act('restart')} /></span>
                 <Btn className="sm ghost" icon={Monitor} onClick={() => go(`${vm.id}/screen`)}>Screen</Btn>
               </>}
         {on && app && <button type="button" className="btn sm ghost right" onClick={() => openExternal(app.url)}><ExternalLink />{t(app.label)}</button>}

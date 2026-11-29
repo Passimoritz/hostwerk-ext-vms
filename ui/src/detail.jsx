@@ -67,6 +67,9 @@ export function VmDetail({ id, tab, engines, reloadList }) {
   const s = STATE[st] || STATE.stopped;
   const ip = ipOf(vm);
   const goTab = (x) => go(`${id}/${x}`);
+  // macOS: "Shut down" and "Restart" go through its shutdown service – greyed out, with the reason, while it is silent
+  const noShutdown = vm.status && vm.status.macShutdown === false
+    ? t('Not possible right now: the shutdown service in macOS does not answer – macOS is still starting or installing, or the service is not set up (see “macOS” on the overview). Use the Apple menu in macOS, or “Power off”.') : null;
 
   return (
     <div className="page fade-in vm-page">
@@ -86,10 +89,11 @@ export function VmDetail({ id, tab, engines, reloadList }) {
             : !on ? <Btn className="primary" icon={Play} disabled={!!busy || vm.broken || (vm.encryption && vm.encryption.locked)} onClick={() => act('start', {}, null)}>Start</Btn>
               : <>
                 {st === 'paused' ? <Btn icon={Play} onClick={() => act('resume')}>Resume</Btn> : <Btn className="ghost" icon={Pause} disabled={st !== 'running'} onClick={() => act('pause')}>Pause</Btn>}
-                <Btn className="ghost" icon={RotateCw} disabled={st !== 'running' && st !== 'paused'} title={t('Shuts the system down cleanly and starts it again.')} onClick={restart}>Restart</Btn>
+                {/* the span carries the hint: a disabled button shows none of its own */}
+                <span title={noShutdown || undefined}><Btn className="ghost" icon={RotateCw} disabled={(st !== 'running' && st !== 'paused') || !!noShutdown} title={noShutdown ? undefined : t('Shuts the system down cleanly and starts it again.')} onClick={restart}>Restart</Btn></span>
                 <Btn className="ghost" icon={RotateCcw} title={t('Hard reset – like the reset button of a PC')} aria-label={t('Reset')} disabled={st !== 'running'} onClick={reset} />
                 <Btn className="ghost" icon={Power} title={t('Power off')} aria-label={t('Power off')} onClick={powerOff} />
-                <Btn className="primary" icon={Square} disabled={st === 'stopping'} onClick={() => act('stop', {}, 'Shutting down')}>Shut down</Btn>
+                <span title={noShutdown || undefined}><Btn className="primary" icon={Square} disabled={st === 'stopping' || !!noShutdown} onClick={() => act('stop', {}, 'Shutting down')}>Shut down</Btn></span>
               </>}
         </div>
       </div>

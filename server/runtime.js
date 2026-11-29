@@ -41,7 +41,7 @@ class Runtime {
     const state = p.state === 'running' && this.paused ? 'paused' : this.restarting && p.state !== 'running' ? 'starting' : p.state;
     // QEMU inside WSL: Hostwerk measures wsl.exe, which does next to nothing – the numbers come from the Linux side
     const stats = this.viaWsl && this.isRunning() ? this.wslStats() || { cpu: 0, memory: 0 } : p.stats || null;
-    return { state, pid: p.pid || null, startedAt: p.startedAt || null, error: p.error || null, hint: p.hint || null, stats, wsl: this.viaWsl && this.isRunning() ? true : undefined, accel: this.isRunning() ? this.accel : null, ports: this.isRunning() ? this.ports : null, agent: this.agentInfo };
+    return { state, pid: p.pid || null, startedAt: p.startedAt || null, error: p.error || null, hint: p.hint || null, stats, wsl: this.viaWsl && this.isRunning() ? true : undefined, accel: this.isRunning() ? this.accel : null, ports: this.isRunning() ? this.ports : null, agent: this.agentInfo, ...(this.vm.osType === 'macos' && this.isRunning() ? { macShutdown: this.macShutdown } : {}) };
   }
 
   /**
@@ -349,7 +349,7 @@ class Runtime {
     if (this.qmp) { this.qmp.close(); this.qmp = null; }
     if (this.serial.sock) { try { this.serial.sock.destroy(); } catch { /* egal */ } this.serial.sock = null; }
     this.releasePorts();
-    this.paused = false; this.agentInfo = null; this.lastShot = null; this.wslSample = null; this.wslHistory = [];
+    this.paused = false; this.agentInfo = null; this.macShutdown = undefined; this.lastShot = null; this.wslSample = null; this.wslHistory = [];
     clearTimeout(this.agentTimer);
     this.onChange('stopped');
   }
@@ -586,6 +586,7 @@ class Runtime {
   async pollAgent(first = false) {
     clearTimeout(this.agentTimer);
     if (this.detached || !this.isRunning() || !this.ports) return;
+    if (this.vm.osType === 'macos') { await this.pollMac(); return; } // no guest agent – its shutdown service instead
     try {
       const port = this.ports.qga;
       await agent({ port }, 'guest-ping', null, 3000);
@@ -609,6 +610,20 @@ class Runtime {
     const delay = this.agentInfo.ok ? 30000 : first || Date.now() - (this.proc.startedAt || 0) < 600000 ? 5000 : 60000;
     if (this.detached) return;
     this.agentTimer = setTimeout(() => this.pollAgent(), delay);
+    if (this.agentTimer.unref) this.agentTimer.unref();
+  }
+  /**
+   * macOS: does the shutdown service answer (server/macos.js)? The interface greys out "Shut down" and "Restart" while it
+   * does not – while macOS starts or installs, or when the service is not set up.
+   */
+  async pollMac() {
+    clearTimeout(this.agentTimer);
+    if (this.detached || !this.isRunning()) return;
+    const was = this.macShutdown;
+    this.macShutdown = /^hostwerk/.test(await this.macHelper('ping', 4000));
+    if (this.detached || !this.isRunning()) return;
+    if (was !== this.macShutdown) this.onChange('agent');
+    this.agentTimer = setTimeout(() => this.pollMac(), this.macShutdown ? 20000 : 10000);
     if (this.agentTimer.unref) this.agentTimer.unref();
   }
   async agentCall(cmd, args, timeout) { if (!this.ports) throw U.fail(409, 'The VM is not running.'); return agent({ port: this.ports.qga }, cmd, args, timeout); }
