@@ -28,6 +28,8 @@ const ENTRIES = [
     url: 'https://cloud.centos.org/centos/10-stream/x86_64/images/CentOS-Stream-GenericCloud-10-latest.x86_64.qcow2', sums: 'https://cloud.centos.org/centos/10-stream/x86_64/images/CentOS-Stream-GenericCloud-10-latest.x86_64.qcow2.SHA256SUM', algo: 'sha256' },
   { id: 'opensuse-16.0', kind: 'cloud', label: 'openSUSE Leap 16.0', family: 'suse', user: 'opensuse', sizeMb: 350,
     url: 'https://download.opensuse.org/distribution/leap/16.0/appliances/Leap-16.0-Minimal-VM.x86_64-Cloud.qcow2', sums: 'https://download.opensuse.org/distribution/leap/16.0/appliances/Leap-16.0-Minimal-VM.x86_64-Cloud.qcow2.sha256', algo: 'sha256' },
+  { id: 'kali-cloud', kind: 'cloud', label: 'Kali Linux', family: 'debian', user: 'kali', sizeMb: 300,
+    dir: 'https://kali.download/cloud-images/current/', match: /^kali-linux-[\d.]+[a-z]?-cloud-genericcloud-amd64\.tar\.xz$/, unpack: 'tar', algo: 'sha256' },
   { id: 'arch', kind: 'cloud', label: 'Arch Linux', family: 'arch', user: 'arch', sizeMb: 550,
     url: 'https://geo.mirror.pkgbuild.com/images/latest/Arch-Linux-x86_64-cloudimg.qcow2', sums: 'https://geo.mirror.pkgbuild.com/images/latest/Arch-Linux-x86_64-cloudimg.qcow2.SHA256', algo: 'sha256' },
   // ARM (#22): 64-bit ARM cloud images – run emulated (TCG) on an x86 PC, so slow; same checksum lists as above.
@@ -55,9 +57,11 @@ const ENTRIES = [
   { id: 'freebsd', kind: 'iso', label: 'FreeBSD 15.1', family: 'bsd', osType: 'other', sizeMb: 1300,
     dir: 'https://download.freebsd.org/releases/amd64/amd64/ISO-IMAGES/15.1/', sumsFile: 'CHECKSUM.SHA256-FreeBSD-15.1-RELEASE-amd64', match: /^FreeBSD-[\d.]+-RELEASE-amd64-disc1\.iso$/, algo: 'sha256' },
   // Compressed images or no checksum to read cheaply: a link to the official page; the file can then be used as ISO or disk
-  { id: 'opnsense', kind: 'manual', label: 'OPNsense (firewall)', family: 'bsd', osType: 'other', page: 'https://opnsense.org/download/' },
+  // Packed downloads: the checksum is that of the packed file, it is unpacked after checking (unpack.js)
+  { id: 'opnsense', kind: 'iso', label: 'OPNsense (firewall)', family: 'bsd', osType: 'other', sizeMb: 480, resolver: 'opnsense', unpack: 'bz2', algo: 'sha256', page: 'https://opnsense.org/download/' },
   { id: 'truenas', kind: 'manual', label: 'TrueNAS (network storage)', family: 'debian', osType: 'linux', page: 'https://www.truenas.com/download/' },
-  { id: 'home-assistant', kind: 'manual', label: 'Home Assistant OS', family: 'linux', osType: 'linux', page: 'https://www.home-assistant.io/installation/' },
+  // kind 'appliance': a ready disk – no installer, no cloud-init user; its page opens on the forwarded port
+  { id: 'home-assistant', kind: 'appliance', label: 'Home Assistant OS', family: 'linux', osType: 'linux', sizeMb: 450, resolver: 'haos', unpack: 'xz', algo: 'sha256', forward: { id: 'home-assistant', guest: 8123, host: 8123, label: 'Home Assistant' }, page: 'https://www.home-assistant.io/installation/' },
   { id: 'windows-11', kind: 'manual', label: 'Windows 11', family: 'windows', osType: 'windows', page: 'https://www.microsoft.com/software-download/windows11' },
   { id: 'windows-server', kind: 'manual', label: 'Windows Server (evaluation)', family: 'windows', osType: 'windows', page: 'https://www.microsoft.com/evalcenter' },
 ];
@@ -99,6 +103,29 @@ function pickFedoraWorkstation(list) {
   return r ? { url: r.link, file: r.link.split('/').pop(), hash: String(r.sha256).toLowerCase(), version: r.version } : null;
 }
 
+/** OPNsense: the newest release folder with a checksum list that names the DVD image. */
+async function resolveOpnsense(fetchText) {
+  const base = 'https://pkg.opnsense.org/releases/';
+  const versions = [...String(await fetchText(base)).matchAll(/href="(\d\d\.\d)\/"/g)].map((m) => m[1]).sort((a, b) => b.localeCompare(a, 'en', { numeric: true }));
+  for (const v of versions.slice(0, 3)) {
+    let sums;
+    try { sums = parseSums(await fetchText(`${base}${v}/OPNsense-${v}-checksums-amd64.sha256`)); } catch { continue; }
+    const file = `OPNsense-${v}-dvd-amd64.iso.bz2`;
+    if (sums.has(file)) return { url: `${base}${v}/${file}`, file, hash: sums.get(file), algo: 'sha256', version: v };
+  }
+  return null;
+}
+/** Home Assistant OS: the newest final release that has the image for PCs and VMs, with GitHub's checksum. */
+function pickHaos(releases) {
+  for (const r of Array.isArray(releases) ? releases : []) {
+    if (r.prerelease || r.draft) continue;
+    const a = (r.assets || []).find((x) => /^haos_ova-[\d.]+\.qcow2\.xz$/.test(x.name || ''));
+    const hash = a && /^sha256:([a-f0-9]{64})$/i.exec(a.digest || '');
+    if (hash && /^https:\/\/github\.com\/home-assistant\/operating-system\/releases\/download\//.test(a.browser_download_url || '')) return { url: a.browser_download_url, file: a.name, hash: hash[1].toLowerCase(), version: r.tag_name };
+  }
+  return null;
+}
+
 async function resolve(entry, { fetchText }) {
   if (!entry || entry.kind === 'manual') throw Object.assign(new Error('This system cannot be downloaded automatically.'), { status: 400 });
   if (entry.resolver === 'alpine') {
@@ -110,6 +137,11 @@ async function resolve(entry, { fetchText }) {
   if (entry.resolver === 'fedora') {
     const r = pickFedora(JSON.parse(await fetchText('https://fedoraproject.org/releases.json')));
     if (!r) throw new Error('Fedora release list could not be read.');
+    return { ...r, algo: 'sha256' };
+  }
+  if (entry.resolver === 'opnsense' || entry.resolver === 'haos') {
+    const r = entry.resolver === 'opnsense' ? await resolveOpnsense(fetchText) : pickHaos(JSON.parse(await fetchText('https://api.github.com/repos/home-assistant/operating-system/releases?per_page=20')));
+    if (!r) throw new Error(`No download found for ${entry.label}.`);
     return { ...r, algo: 'sha256' };
   }
   if (entry.resolver === 'fedora-workstation') {
@@ -161,4 +193,4 @@ function all() {
 function list() { return all().map(({ match, ...e }) => ({ ...e, osType: e.osType || 'linux', arch: e.arch || 'x86_64' })); }
 function get(id) { return all().find((e) => e.id === id) || null; }
 
-module.exports = { setExtra, revive, ENTRIES, list, get, resolve, parseSums, parseAlpineYaml, pickFedora };
+module.exports = { pickHaos, setExtra, revive, ENTRIES, list, get, resolve, parseSums, parseAlpineYaml, pickFedora };

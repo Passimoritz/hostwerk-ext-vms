@@ -573,9 +573,38 @@ class VmManager {
     fs.rmSync(path.join(this.imageDir, f), { force: true });
     fs.rmSync(path.join(this.imageDir, `${f}.json`), { force: true });
   }
+  /** A packed image: downloaded, checked, unpacked – only the unpacked file stays. */
+  async ensureUnpacked(entry, r, job, from, to) {
+    const { unpack, unpackedName } = require('./unpack');
+    const name = unpackedName(r.file);
+    const dest = path.join(this.imageDir, name);
+    const meta = `${dest}.json`;
+    const known = readJson(meta);
+    if (fs.existsSync(dest) && known && known.hash === r.hash) { job.log(U.T('Using the image from the cache: {file}', { file: name })); return dest; }
+    // single .xz/.bz2 files are unpacked inside WSL on Windows
+    if (this.platform === 'win32' && entry.unpack !== 'tar') {
+      if (!this.wsl) throw U.fail(428, 'This image only comes packed, and unpacking it on Windows needs WSL. Download it from its page, unpack it and use “Existing disk” or your own ISO.');
+      await this.ensureMacEngine(job);
+    }
+    fs.mkdirSync(this.imageDir, { recursive: true });
+    const packed = path.join(this.imageDir, `${r.file}.part`);
+    const mid = from + (to - from) * 0.75;
+    try {
+      job.status(U.T('Downloading {name} …', { name: entry.label }));
+      await this.downloadFile(r.url, packed, { sha256: r.hash, onProgress: (received, total) => job.progress(from + (mid - from) * (total ? Math.min(1, received / total) : 0)) });
+      job.status(U.T('Unpacking {name} …', { name: entry.label }));
+      fs.rmSync(dest, { force: true });
+      await unpack(entry.unpack, packed, dest, { platform: this.platform, wsl: this.wsl });
+    } finally { fs.rmSync(packed, { force: true }); }
+    job.progress(to);
+    writeJson(meta, { id: entry.id, label: entry.label, url: r.url, hash: r.hash, algo: r.algo, t: Date.now() });
+    return dest;
+  }
+
   /** Downloads a catalog image once (checksum checked) and keeps it for later VMs. */
   async ensureImage(entry, job, from = 0, to = 60) {
     const r = await catalog.resolve(entry, { fetchText: this.fetchText });
+    if (entry.unpack) return this.ensureUnpacked(entry, r, job, from, to);
     const dest = path.join(this.imageDir, r.file);
     const meta = path.join(this.imageDir, `${r.file}.json`);
     const known = readJson(meta);
@@ -673,7 +702,7 @@ class VmManager {
    */
   create(body) {
     let b = body || {};
-    const source = String(b.source || 'empty');
+    let source = String(b.source || 'empty');
     if (!['cloud', 'iso', 'empty', 'disk', 'ova', 'template', 'clone', 'vbox', 'macos'].includes(source)) throw U.fail(400, 'Unknown source.');
     // macOS (macos.js): Apple's recovery image as the installer, OpenCore as the boot disk – everything else is fixed
     const macVersion = source === 'macos' ? MAC.get(b.version || MAC.defaultVersion(this.provenMac()).id) : null;
@@ -685,6 +714,12 @@ class VmManager {
       b = { ...b, osType: 'macos', osLabel: macVersion.label, firmware: 'uefi', arch: undefined, bus: 'sata', nets: [], ssh: false, macos: { version: macVersion.id, opencore: 'opencore.qcow2', recovery: null } };
     } else if (b.osType === 'macos' && !['template', 'clone'].includes(source)) throw U.fail(400, 'Create macOS VMs with the source “macOS”.');
     let entry = null;
+    // a ready disk from the catalogue is created like an imported disk
+    const ready = source === 'iso' && b.image ? catalog.get(b.image) : null;
+    if (ready && ready.kind === 'appliance') {
+      entry = ready; source = 'disk';
+      b = { ...b, osType: 'linux', osLabel: ready.label, firmware: 'uefi', bus: 'virtio', arch: undefined, ssh: false, file: undefined };
+    }
     if (source === 'cloud' || (source === 'iso' && b.image)) {
       entry = catalog.get(b.image);
       if (!entry || entry.kind !== (source === 'cloud' ? 'cloud' : 'iso')) throw U.fail(400, 'Unknown image.');
@@ -707,8 +742,8 @@ class VmManager {
       bypassChecks: b.bypassChecks !== false, drivers: wantDrivers, autoLogon: true,
     } : null;
     if (unattend) W.cleanUnattend({ ...unattend, firmware: b.firmware || 'uefi', diskBus: 'sata' });
-    if ((source === 'disk' || source === 'ova') && !(b.file && fs.existsSync(String(b.file)) && fs.statSync(String(b.file)).isFile())) throw U.fail(404, 'File not found.');
-    if (source === 'disk' && !DISK_IMPORT_RE.test(b.file)) throw U.fail(400, 'Supported: qcow2, VDI, VMDK, VHD, VHDX, IMG, RAW.');
+    if ((source === 'disk' || source === 'ova') && !(entry && entry.kind === 'appliance') && !(b.file && fs.existsSync(String(b.file)) && fs.statSync(String(b.file)).isFile())) throw U.fail(404, 'File not found.');
+    if (source === 'disk' && !(entry && entry.kind === 'appliance') && !DISK_IMPORT_RE.test(b.file)) throw U.fail(400, 'Supported: qcow2, VDI, VMDK, VHD, VHDX, IMG, RAW.');
     if (source === 'ova' && !/\.(ova|ovf)$/i.test(b.file)) throw U.fail(400, 'Choose an .ova or .ovf file.');
     const base = source === 'template' ? this.get(b.template) : source === 'clone' ? this.get(b.from) : null;
     if (source === 'template' && !base.template) throw U.fail(400, 'This VM is not a template.');
@@ -730,6 +765,7 @@ class VmManager {
     if (seedOpts) vm.ssh = { user: seedOpts.user };
     if (source === 'cloud') vm.cloud = { image: entry.id, user: seedOpts.user, ...(hasStart ? { start: true } : {}) };
     if (app) { this.addAppForwards(vm, app); vm.app = { id: app.id }; }
+    if (entry && entry.forward) this.addAppForwards(vm, { forwards: [entry.forward] });
     if (source === 'iso') { vm.boot = 'cdrom'; }
     vm.creating = true;
     this.save(vm);
@@ -780,8 +816,13 @@ class VmManager {
       } else if (source === 'empty') {
         await this.qhost.create(path.join(dir, 'disk0.qcow2'), S.diskBytes(diskGb), { key });
       } else if (source === 'disk') {
+        const ready = !!(entry && entry.kind === 'appliance');
+        const file = ready ? await this.ensureImage(entry, job, 0, 70) : path.resolve(String(b.file));
         job.status(U.T('Converting the disk …'));
-        await this.qhost.convert(path.resolve(String(b.file)), path.join(dir, 'disk0.qcow2'), { srcFormat: formatOf(b.file), onProgress: (p) => job.progress(p * 0.95) });
+        const disk = path.join(dir, 'disk0.qcow2');
+        await this.qhost.convert(file, disk, { srcFormat: formatOf(file), onProgress: (p) => job.progress(ready ? 70 + p * 0.25 : p * 0.95) });
+        // a ready disk grows to the chosen size, never shrinks
+        if (ready && diskGb) { const info = await this.qhost.diskInfo(disk); if (S.diskBytes(diskGb) > info.virtualSize) await this.qhost.resize(disk, S.diskBytes(diskGb)); }
       } else if (source === 'ova') {
         await this.importOva(vm, path.resolve(String(b.file)), job, b);
       } else if (source === 'template') {

@@ -154,7 +154,7 @@ export function CreateDialog({ onClose, engines, initial = {} }) {
             <div className="vm-images">
               {isos.map((i) => (
                 <label key={i.id} className={`vm-image ${f.image === i.id ? 'on' : ''}`}>
-                  <input type="radio" name="img" checked={f.image === i.id} onChange={() => { set('image')(i.kind === 'manual' ? '' : i.id); set('osType')(win ? 'windows' : i.osType || 'linux'); if (i.kind === 'manual') window.open(i.page, '_blank', 'noopener'); }} />
+                  <input type="radio" name="img" checked={f.image === i.id} onChange={() => { set('image')(i.kind === 'manual' ? '' : i.id); set('osType')(win ? 'windows' : i.osType || 'linux'); if (i.kind === 'appliance') setF((x) => ({ ...x, diskGb: 32 })); if (i.kind === 'manual') window.open(i.page, '_blank', 'noopener'); }} />
                   <Disc3 size={16} aria-hidden="true" /> <span className="grow">{i.label}</span>
                   <span className="small muted">{i.kind === 'manual' ? t('download page …') : cached.has(i.id) ? t('downloaded') : `~${i.sizeMb} MB`}</span>
                 </label>

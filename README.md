@@ -23,6 +23,8 @@ Virtual machines like VirtualBox – only simpler and faster: ready-made Linux V
 - **Hostwerk all the way** – overview, search, start/stop, scheduled tasks, backups in the backup centre, autostart, crash restart, CPU/RAM graphs
 - **Disk space** – what every VM, its backups and snapshots take; backups of deleted VMs, unused downloads and leftovers go after a question; “Compact …” can compress a disk; deleting a VM asks whether its backups go too
 - **Stays current** – at most once a day the release lists of Debian (deb.debian.org), Ubuntu (changelogs.ubuntu.com), AlmaLinux, Rocky, CentOS, openSUSE, Linux Mint, FreeBSD (their download servers) and OSX-KVM (raw.githubusercontent.com) are read, so new releases appear without an update
+- **Packed images** – Kali ready-made, OPNsense and Home Assistant OS are checked and unpacked (single .xz/.bz2 files in WSL on Windows)
+- **Hang warning** – a VM that installs or updates itself and does nothing for 15 minutes says so
 - **VirtualBox at a glance** – start, stop, snapshots and screenshot of existing VirtualBox VMs
 
 ## Install

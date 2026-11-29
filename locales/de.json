@@ -1,4 +1,12 @@
 {
+  "Hardly anything happens": "Es passiert fast nichts",
+  "No disk activity and almost no load for {n} minutes. If the system is installing or updating, it may hang: look at the screen – if the picture has not changed for as long, “Reset” restarts it. A system that just waits for you looks the same.": "Seit {n} Minuten keine Plattenaktivität und kaum Last. Installiert oder aktualisiert sich das System gerade, hängt es vielleicht: Schau auf den Bildschirm – hat sich das Bild so lange nicht verändert, startet „Zurücksetzen“ es neu. Ein System, das nur auf dich wartet, sieht genauso aus.",
+  "Hardly anything happens for {n} minutes": "Seit {n} Minuten passiert fast nichts",
+  "Before a big macOS update": "Vor einem großen macOS-Update",
+  "Make a backup first, delete snapshots you no longer need (with one, every change is stored twice) and keep at least 30 GB free inside macOS. In a test an upgrade stood still on a disk with a snapshot – whether the snapshot caused it is not proven.": "Lege zuerst eine Sicherung an, lösche nicht mehr benötigte Snapshots (mit Snapshot wird jede Änderung doppelt gespeichert) und halte in macOS mindestens 30 GB frei. In einem Test blieb ein Upgrade auf einer Platte mit Snapshot stehen – ob der Snapshot die Ursache war, ist nicht belegt.",
+  "The download could not be unpacked: {text}": "Der Download ließ sich nicht entpacken: {text}",
+  "This image only comes packed, and unpacking it on Windows needs WSL. Download it from its page, unpack it and use “Existing disk” or your own ISO.": "Dieses Abbild gibt es nur gepackt, und zum Entpacken braucht Windows hier WSL. Lade es von seiner Seite, entpacke es und nutze „Vorhandene Platte“ oder deine eigene ISO.",
+  "Unpacking {name} …": "{name} wird entpackt …",
   "A VM with its disk inside WSL cannot have linked clones – move the disk back first, or make a full copy.": "Eine VM mit Platte in WSL kann keine verknüpften Klone haben – hole die Platte zuerst zurück oder erstelle eine volle Kopie.",
   "The disk of this VM lies inside WSL and is not part of its folder – move it back to the VM folder first (Hardware → Disks).": "Die Platte dieser VM liegt in WSL und gehört nicht zu ihrem Ordner – hole sie zuerst in den VM-Ordner zurück (Hardware → Platten).",
   "WSL did not answer – the disk folder could not be created.": "WSL hat nicht geantwortet – der Ordner für die Platte ließ sich nicht anlegen.",

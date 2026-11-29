@@ -97,6 +97,7 @@ export function VmDetail({ id, tab, engines, reloadList }) {
               </>}
         </div>
       </div>
+      {on && vm.status && vm.status.stalled > 0 && <Callout kind="warn" dismissible={false} title={t('Hardly anything happens')}>{t('No disk activity and almost no load for {n} minutes. If the system is installing or updating, it may hang: look at the screen – if the picture has not changed for as long, “Reset” restarts it. A system that just waits for you looks the same.', { n: vm.status.stalled })} <Btn className="xs" onClick={() => goTab('screen')}>Screen</Btn></Callout>}
       {vm.broken && <Callout kind="err" title={t('Creation was interrupted')} dismissible={false}>{t('Hostwerk quit while this VM was being created. Delete it and create it again.')} <Btn className="xs danger" onClick={remove}>Delete</Btn></Callout>}
       {vm.creating && <Callout kind="info" title={t('The VM is being created')} dismissible={false}>{t('Hostwerk downloads and prepares the disk – this page fills in as soon as it is ready.')}</Callout>}
       {vm.install && vm.install.state === 'running' && <Callout kind="info" title={t('Windows installs itself')} dismissible={false}>{t('This takes about 15–40 minutes and restarts a few times – no need to click anything. Hostwerk switches to booting from the disk as soon as Windows reports through the guest agent.')}</Callout>}
@@ -193,6 +194,7 @@ function MacCard({ vm, on, reload }) {
             </div>
           </Callout>
         )}
+        {Object.keys(vm.snapshots || {}).length > 0 && <Callout kind="info" title={t('Before a big macOS update')}>{t('Make a backup first, delete snapshots you no longer need (with one, every change is stored twice) and keep at least 30 GB free inside macOS. In a test an upgrade stood still on a disk with a snapshot – whether the snapshot caused it is not proven.')}</Callout>}
         <div className="small muted">{t('There is no guest agent for macOS: Hostwerk shows no IP address and no files of this VM.')}</div>
       </div>
     </div>

@@ -171,6 +171,7 @@ function VmCard({ vm, reload, onFromTemplate, dupName = false }) {
         // Warum die VM stoppte – sonst erst auf der Seite der VM zu sehen
         <div className="small vm-card-error" role="note" title={vm.status.hint ? `${vm.status.error} – ${vm.status.hint}` : vm.status.error}><AlertTriangle size={13} aria-hidden="true" /><span className="ellipsis">{vm.status.error}</span></div>
       )}
+      {on && vm.status && vm.status.stalled > 0 && <div className="tiny c-warn">{t('Hardly anything happens for {n} minutes', { n: vm.status.stalled })}</div>}
       {dupName && <div className="tiny c-warn vm-card-dupe" title={t('Two VMs with the same name are hard to tell apart in lists and menus – rename one of them.')}>{t('Name used twice')}</div>}
       <div className="svc-meta">
         {stats

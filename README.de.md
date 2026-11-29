@@ -23,6 +23,8 @@ Virtuelle Maschinen wie mit VirtualBox – nur einfacher und schneller: fertige 
 - **Ganz Hostwerk** – Übersicht, Suche, Start/Stopp, Aufgaben, Sicherungen in der Sicherungs-Zentrale, Autostart, Neustart nach Absturz, CPU-/RAM-Verlauf
 - **Speicherplatz** – was jede VM, ihre Sicherungen und Snapshots belegen; Sicherungen gelöschter VMs, ungenutzte Downloads und Reste verschwinden nach Rückfrage; „Verkleinern …“ kann eine Platte komprimieren; beim Löschen einer VM kommt die Frage, ob ihre Sicherungen mit weg sollen
 - **Bleibt aktuell** – höchstens einmal am Tag werden die Versionslisten von Debian (deb.debian.org), Ubuntu (changelogs.ubuntu.com), AlmaLinux, Rocky, CentOS, openSUSE, Linux Mint, FreeBSD (deren Download-Server) und OSX-KVM (raw.githubusercontent.com) gelesen; neue Versionen erscheinen ohne Update
+- **Gepackte Abbilder** – Kali fertig eingerichtet, OPNsense und Home Assistant OS werden geprüft und entpackt (einzelne .xz/.bz2-Dateien unter Windows in WSL)
+- **Stillstand-Warnung** – eine VM, die sich installiert oder aktualisiert und 15 Minuten nichts tut, meldet das
 - **VirtualBox im Blick** – vorhandene VirtualBox-VMs starten, stoppen, Snapshots und Bildschirmfoto
 
 ## Installieren

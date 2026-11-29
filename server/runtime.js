@@ -41,7 +41,7 @@ class Runtime {
     const state = p.state === 'running' && this.paused ? 'paused' : this.restarting && p.state !== 'running' ? 'starting' : p.state;
     // QEMU inside WSL: Hostwerk measures wsl.exe, which does next to nothing – the numbers come from the Linux side
     const stats = this.viaWsl && this.isRunning() ? this.wslStats() || { cpu: 0, memory: 0 } : p.stats || null;
-    return { state, pid: p.pid || null, startedAt: p.startedAt || null, error: p.error || null, hint: p.hint || null, stats, wsl: this.viaWsl && this.isRunning() ? true : undefined, accel: this.isRunning() ? this.accel : null, ports: this.isRunning() ? this.ports : null, agent: this.agentInfo, ...(this.vm.osType === 'macos' && this.isRunning() ? { macShutdown: this.macShutdown } : {}) };
+    return { state, pid: p.pid || null, startedAt: p.startedAt || null, error: p.error || null, hint: p.hint || null, stats, wsl: this.viaWsl && this.isRunning() ? true : undefined, accel: this.isRunning() ? this.accel : null, ports: this.isRunning() ? this.ports : null, agent: this.agentInfo, ...(this.stalled && this.isRunning() ? { stalled: this.stalled } : {}), ...(this.vm.osType === 'macos' && this.isRunning() ? { macShutdown: this.macShutdown } : {}) };
   }
 
   /**
@@ -349,7 +349,7 @@ class Runtime {
     if (this.qmp) { this.qmp.close(); this.qmp = null; }
     if (this.serial.sock) { try { this.serial.sock.destroy(); } catch { /* egal */ } this.serial.sock = null; }
     this.releasePorts();
-    this.paused = false; this.agentInfo = null; this.macShutdown = undefined; this.lastShot = null; this.wslSample = null; this.wslHistory = [];
+    this.paused = false; this.agentInfo = null; this.macShutdown = undefined; this.stalled = 0; this.stall = null; this.stallAt = 0; this.lastShot = null; this.wslSample = null; this.wslHistory = [];
     clearTimeout(this.agentTimer);
     this.onChange('stopped');
   }
@@ -588,6 +588,7 @@ class Runtime {
     clearTimeout(this.agentTimer);
     if (this.detached || !this.isRunning() || !this.ports) return;
     if (this.vm.osType === 'macos') { await this.pollMac(); return; } // no guest agent – its shutdown service instead
+    await this.watchStall(!!(this.vm.install && this.vm.install.state === 'running')); // Windows installing itself
     try {
       const port = this.ports.qga;
       await agent({ port }, 'guest-ping', null, 3000);
@@ -617,11 +618,30 @@ class Runtime {
    * macOS: does the shutdown service answer (server/macos.js)? The interface greys out "Shut down" and "Restart" while it
    * does not – while macOS starts or installs, or when the service is not set up.
    */
+  /** Once a minute while the system installs or updates itself: does anything still happen? (stall.js) */
+  async watchStall(applies) {
+    if (!applies || this.paused) { if (this.stalled) { this.stalled = 0; this.onChange('agent'); } this.stall = null; return; }
+    const now = Date.now();
+    if (now - (this.stallAt || 0) < 55000 || !this.qmp) return;
+    this.stallAt = now;
+    try {
+      const d = await this.diskStats();
+      const stats = this.status().stats;
+      const cores = stats && stats.cpu != null ? (stats.cpu / 100) * require('os').cpus().length : 0;
+      if (!this.stall) this.stall = new (require('./stall').StallWatch)();
+      const minutes = this.stall.add({ t: now, bytes: d.read + d.written, cores });
+      const news = !!minutes !== !!this.stalled;
+      this.stalled = minutes;
+      if (news) { if (minutes && this.proc) this.proc.log(`Hostwerk: no disk activity and hardly any load for ${minutes} minutes while the system installs or updates`, 'sys'); this.onChange('agent'); }
+    } catch { /* next time */ }
+  }
   async pollMac() {
     clearTimeout(this.agentTimer);
     if (this.detached || !this.isRunning()) return;
     const was = this.macShutdown;
     this.macShutdown = /^hostwerk/.test(await this.macHelper('ping', 4000));
+    // macOS without an answering service: starting, installing or updating – or simply not set up
+    await this.watchStall(!this.macShutdown);
     if (this.detached || !this.isRunning()) return;
     if (was !== this.macShutdown) this.onChange('agent');
     this.agentTimer = setTimeout(() => this.pollMac(), this.macShutdown ? 20000 : 10000);
