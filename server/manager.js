@@ -725,6 +725,8 @@ class VmManager {
       if (!entry || entry.kind !== (source === 'cloud' ? 'cloud' : 'iso')) throw U.fail(400, 'Unknown image.');
     }
     if (source === 'iso' && !b.image) this.checkIso(b.iso);
+    // a system from the catalogue brings its kind (a BSD is “other”) – also when a script creates it without saying so
+    if (entry && entry.osType && !b.osType) b = { ...b, osType: entry.osType };
     // ARM (#22): from the image, or chosen for an own ISO, an empty VM or a disk image; copies keep their architecture
     const archOf = (entry && entry.arch) || (['iso', 'empty', 'disk'].includes(source) && !(entry && entry.kind === 'iso') ? b.arch : null) || null;
     if (archOf && !S.ARCHES.includes(archOf)) throw U.fail(400, 'Unknown architecture.');
@@ -757,6 +759,8 @@ class VmManager {
     const baseKey = source === 'clone' && base.encryption ? this.keyOf(base) : null;
     const vm = this.plan({ ...(base ? { cpus: base.cpus, memoryMb: base.memoryMb, osType: base.osType, firmware: base.firmware, vga: base.vga, osLabel: base.osLabel, arch: base.arch, net: { model: base.net.model, forwards: [] }, ...(base.macos ? { macos: { ...base.macos } } : {}) } : {}), ...(app && !b.memoryMb ? { memoryMb: Math.min(app.memoryMb, Math.max(512, this.hostRes.memoryMb - 1024)) } : {}), ...b, ...(archOf ? { arch: archOf } : base ? { arch: base.arch } : { arch: undefined }), osType: b.osType || (base && base.osType) || (entry && entry.osType) || 'linux', osLabel: b.osLabel || (entry && entry.label) || (base && base.osLabel) || '' });
     const seedOpts = source === 'cloud' ? { hostname: b.hostname || hostnameFrom(b.name), user: b.user || entry.user, password: b.password, sshKeys: b.sshKeys, timezone: b.timezone, keyboard: b.keyboard, network: vm.nets.some((x) => x.ip) ? { mac: vm.net.mac, internal: vm.nets.filter((x) => x.ip) } : null, app: app ? app.id : null, startCommands: b.startCommands, startScript: b.startScript } : null;
+    if (seedOpts && entry.needsNetwork) seedOpts.network = { mac: vm.net.mac, internal: (seedOpts.network && seedOpts.network.internal) || [], always: true };
+    if (seedOpts && entry.needsSsh) seedOpts.enableSsh = true;
     if (seedOpts) seedFiles(seedOpts); // validate before the job
     if (base) vm.disks = base.disks.map((k) => ({ ...k }));
     if (crypt) { vm.encryption = crypt.enc; vm.disks = vm.disks.map((k) => ({ ...k, encrypted: true })); }

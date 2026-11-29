@@ -38,6 +38,9 @@ function cpuFor(accel, vm, vendor = hostVendor()) {
   const first = firstAccel(accel);
   if (vm && vm.osType === 'macos') return require('./macos').cpuFor(vm.macos && vm.macos.version);
   if (first === 'kvm' || first === 'hvf') return 'host';
+  // BSD and other systems under WHPX: with "max" OPNsense/FreeBSD programs die with signal 8, with EPYC-Rome the kernel
+  // panics; the plain qemu64 model boots (seen on a Ryzen 7800X3D with QEMU 11.1)
+  if (first === 'whpx' && vm && vm.osType === 'other') return 'qemu64';
   if (first === 'whpx' && vm && vm.osType === 'windows') return vendor === 'amd' ? 'EPYC-Rome' : vendor === 'intel' ? 'Skylake-Client' : 'max';
   return 'max';
 }

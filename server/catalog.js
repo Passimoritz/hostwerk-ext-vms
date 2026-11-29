@@ -28,7 +28,8 @@ const ENTRIES = [
     url: 'https://cloud.centos.org/centos/10-stream/x86_64/images/CentOS-Stream-GenericCloud-10-latest.x86_64.qcow2', sums: 'https://cloud.centos.org/centos/10-stream/x86_64/images/CentOS-Stream-GenericCloud-10-latest.x86_64.qcow2.SHA256SUM', algo: 'sha256' },
   { id: 'opensuse-16.0', kind: 'cloud', label: 'openSUSE Leap 16.0', family: 'suse', user: 'opensuse', sizeMb: 350,
     url: 'https://download.opensuse.org/distribution/leap/16.0/appliances/Leap-16.0-Minimal-VM.x86_64-Cloud.qcow2', sums: 'https://download.opensuse.org/distribution/leap/16.0/appliances/Leap-16.0-Minimal-VM.x86_64-Cloud.qcow2.sha256', algo: 'sha256' },
-  { id: 'kali-cloud', kind: 'cloud', label: 'Kali Linux', family: 'debian', user: 'kali', sizeMb: 300,
+  // its own cloud setup brings no network up and leaves SSH off – the seed does both
+  { id: 'kali-cloud', kind: 'cloud', label: 'Kali Linux', family: 'debian', user: 'kali', sizeMb: 300, needsNetwork: true, needsSsh: true,
     dir: 'https://kali.download/cloud-images/current/', match: /^kali-linux-[\d.]+[a-z]?-cloud-genericcloud-amd64\.tar\.xz$/, unpack: 'tar', algo: 'sha256' },
   { id: 'arch', kind: 'cloud', label: 'Arch Linux', family: 'arch', user: 'arch', sizeMb: 550,
     url: 'https://geo.mirror.pkgbuild.com/images/latest/Arch-Linux-x86_64-cloudimg.qcow2', sums: 'https://geo.mirror.pkgbuild.com/images/latest/Arch-Linux-x86_64-cloudimg.qcow2.SHA256', algo: 'sha256' },

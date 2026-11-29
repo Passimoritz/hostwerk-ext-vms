@@ -77,6 +77,8 @@ function seedFiles(input) {
     L.push('  - ["sh", "-c", "if [ -f /etc/debian_version ]; then DEBIAN_FRONTEND=noninteractive apt-get install -y -q console-setup kbd >/dev/null 2>&1; setupcon --force --save >/dev/null 2>&1; fi; true"]');
     L.push('  - ["sh", "-c", "command -v localectl >/dev/null && { localectl set-keymap de >/dev/null 2>&1; localectl set-x11-keymap de pc105 >/dev/null 2>&1; }; true"]');
   }
+  // distributions that ship SSH switched off (Kali)
+  if (input && input.enableSsh) L.push('  - ["sh", "-c", "systemctl enable --now ssh >/dev/null 2>&1; true"]');
   // App setup, then own commands, then own script – each logs and leaves a marker Hostwerk reads through the agent
   const d = A.STATE_DIR;
   if (s.app) L.push(`  - ["sh", "-c", ${q(`bash ${d}/app.sh >>/var/log/hostwerk-app.log 2>&1 && touch ${d}/app-ready || touch ${d}/app-failed`)}]`);
@@ -97,7 +99,8 @@ function seedFiles(input) {
  */
 function networkConfig(n) {
   const list = (n && Array.isArray(n.internal) ? n.internal : []).filter((x) => x && x.ip);
-  if (!list.length) return null;
+  // always: images whose own first setup leaves the network off (Kali) get the DHCP entry even without internal networks
+  if (!list.length && !(n && n.always && n.mac)) return null;
   const mac = (m) => { if (!/^([0-9a-f]{2}:){5}[0-9a-f]{2}$/.test(String(m))) throw fail(400, 'Invalid MAC address.'); return q(m); };
   const L = ['version: 2', 'ethernets:'];
   if (n.mac) L.push('  hwnat:', `    match: { macaddress: ${mac(n.mac)} }`, '    set-name: "hwnat"', '    dhcp4: true');

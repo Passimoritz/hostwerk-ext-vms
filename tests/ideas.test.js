@@ -47,3 +47,17 @@ test('catalog: packed downloads – OPNsense and Home Assistant take the newest 
   assert.strictEqual((await catalog.resolve(catalog.get('home-assistant'), { fetchText: web })).version, '18.4');
   assert.strictEqual(catalog.pickHaos([{ assets: [{ name: 'haos_ova-1.qcow2.xz', digest: `sha256:${sha}`, browser_download_url: 'https://evil.example/x' }] }]), null);
 });
+
+test('found live: Kali gets network and SSH from the seed; BSD under WHPX the plain processor', () => {
+  const { seedFiles } = require('../server/cloudinit');
+  const mac = '52:54:00:aa:bb:cc';
+  const k = seedFiles({ hostname: 'k', user: 'kali', password: 'secret12', network: { mac, internal: [], always: true }, enableSsh: true });
+  assert.match(k['network-config'], /dhcp4: true/);
+  assert.match(k['user-data'], /systemctl enable --now ssh/);
+  const d = seedFiles({ hostname: 'd', user: 'debian', password: 'secret12' });
+  assert.ok(!d['network-config'] && !/enable --now ssh /.test(d['user-data']));
+  const { cpuFor } = require('../server/qemu-args');
+  assert.strictEqual(cpuFor(['whpx,kernel-irqchip=off', 'tcg'], { osType: 'other' }, 'amd'), 'qemu64');
+  assert.strictEqual(cpuFor(['whpx', 'tcg'], { osType: 'linux' }, 'amd'), 'max');
+  assert.strictEqual(cpuFor(['kvm'], { osType: 'other' }, 'amd'), 'host');
+});
