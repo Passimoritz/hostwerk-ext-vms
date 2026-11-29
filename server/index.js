@@ -23,8 +23,10 @@ exports.activate = (host) => {
   try { const s = host.core('secrets'); if (s && typeof s.seal === 'function' && typeof s.open === 'function') secrets = s; } catch { /* older Hostwerk */ }
   // Ask AI about the screen (#20): Hostwerk's short AI answers (text only) – stable service since SDK 3.3, "use:ai"
   const ai = host.ai && host.ai.quick && (typeof host.supports !== 'function' || host.supports('ai.quick')) ? host.ai.quick : null;
+  const releases = new (require('./releases').Releases)({ file: require('path').join(root, '.releases.json'), fetchText: (url) => dl.fetchText(url, { timeout: 30000 }) });
   const m = new VmManager({
-    root, qhost: new QemuHost(), vbox: new VBox(), hyperv: new HyperV(), ai, Proc: ManagedProcess, registry, runJob, secrets,
+    releases,
+    root, qhost: new QemuHost(), vbox: new VBox(), hyperv: new HyperV(), wsl: new (require('./wsl').WslHost)({ distro: process.env.HW_VMS_WSL_DISTRO || undefined }), ai, Proc: ManagedProcess, registry, runJob, secrets,
     downloadFile: (url, dest, o) => dl.downloadFile(url, dest, o), fetchText: (url) => dl.fetchText(url, { timeout: 30000 }),
     broadcast: (msg) => host.broadcast(msg),
   });

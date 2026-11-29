@@ -43,7 +43,10 @@ export function VncScreen({ vm, onFallback, onClipboard, active = true, viewOnly
   const [canResize, setCanResize] = useState(false);
   const [isFull, setIsFull] = useState(false);
   const [attempt, setAttempt] = useState(0); // bump = connect again
-  const [clipOn, setClipOn] = useClipboardPref();
+  // macOS has no clipboard helper (no guest agent, no spice-vdagent): no shared clipboard – “Paste” types the text
+  const mac = !!(vm && vm.osType === 'macos');
+  const [clipPref, setClipOn] = useClipboardPref();
+  const clipOn = clipPref && !mac;
   const clipOnRef = useRef(clipOn);
   clipOnRef.current = clipOn;
   const clipSeen = useRef({ fromGuest: null, toGuest: null });
@@ -190,6 +193,7 @@ export function VncScreen({ vm, onFallback, onClipboard, active = true, viewOnly
   const paste = async () => {
     const rfb = rfbRef.current;
     if (!rfb) return;
+    if (mac) { await typeClipboard(base); refocus(); return; }
     if (agentWay) { if (await serverClip.push({ loud: true })) toast.success(t('Clipboard sent to the VM – paste it there with Ctrl+V')); refocus(); return; }
     try {
       const text = await readHostClipboard();
@@ -235,7 +239,7 @@ export function VncScreen({ vm, onFallback, onClipboard, active = true, viewOnly
         {connected && canResize && <span className="badge" title={t('The guest takes the size of this box')}>{t('Auto resolution')}</span>}
         <div className="grow" />
         <div className="row-tight">
-          {!viewOnly && <ClipboardSwitch on={clipOn} onChange={setClipOn} info={clipInfo} />}
+          {!viewOnly && !mac && <ClipboardSwitch on={clipOn} onChange={setClipOn} info={clipInfo} />}
           {!viewOnly && <ComboMenu disabled={!connected} onCombo={combo} onTypeClipboard={() => typeClipboard(base)} onTypeText={typeText} />}
           {!viewOnly && <Btn className="btn ghost xs" icon={ClipboardPaste} disabled={!connected} onClick={paste} title="Send this PC's clipboard to the VM">Paste</Btn>}
           <Btn className="btn ghost xs" icon={Camera} disabled={!connected} onClick={shot} title="Save screenshot">Screenshot</Btn>

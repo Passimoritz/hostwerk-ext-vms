@@ -21,22 +21,54 @@ const SERIAL_MAX = 256 * 1024;
 const usedPorts = new Set(); // ports handed out in this process (QEMU binds them a moment later)
 
 class Runtime {
-  constructor(vm, { qhost, Proc, registry = null, dir, lanAllowed = () => false, onChange = () => {}, portBase = 47100, runFn = null, switches = null, prepareKey = null, checkTap = null, currentVm = null }) {
+  constructor(vm, { qhost, Proc, registry = null, dir, lanAllowed = () => false, onChange = () => {}, portBase = 47100, runFn = null, switches = null, prepareKey = null, checkTap = null, currentVm = null, wsl = null }) {
     this.vm = vm; this.qhost = qhost; this.Proc = Proc; this.registry = registry; this.dir = dir; this.runFn = runFn; this.lanAllowed = lanAllowed; this.onChange = onChange; this.portBase = portBase;
     this.switches = switches; this.prepareKey = prepareKey; this.checkTap = checkTap; this.nets = [];
+    this.wsl = wsl; this.viaWsl = false; // macOS on Windows: QEMU runs with KVM inside WSL (wsl.js)
     this.currentVm = currentVm; // the stored description, read again before a restart the runtime does by itself
     this.proc = null; this.qmp = null; this.ports = null; this.paused = false; this.serial = { text: '', seq: 0, sock: null };
     this.lastShot = null; this.shooting = null; this.agentInfo = null; this.accel = null; this.guestEvents = [];
   }
 
   get procId() { return `vm-${this.vm.id}`; }
+  /** A file path as QEMU sees it – QEMU inside WSL reaches the folders of this PC under /mnt/<drive>/. */
+  qemuPath(p) { return this.viaWsl ? require('./wsl').toWslPath(p) : p; }
   isRunning() { return !!(this.proc && this.proc.isRunning()); }
 
   status() {
     const p = this.proc ? this.proc.info() : { state: 'stopped' };
     // between the end of QEMU and its new start after a guest restart (-no-reboot): "starting", not "stopped"
     const state = p.state === 'running' && this.paused ? 'paused' : this.restarting && p.state !== 'running' ? 'starting' : p.state;
-    return { state, pid: p.pid || null, startedAt: p.startedAt || null, error: p.error || null, hint: p.hint || null, stats: p.stats || null, accel: this.isRunning() ? this.accel : null, ports: this.isRunning() ? this.ports : null, agent: this.agentInfo };
+    // QEMU inside WSL: Hostwerk measures wsl.exe, which does next to nothing – the numbers come from the Linux side
+    const stats = this.viaWsl && this.isRunning() ? this.wslStats() || { cpu: 0, memory: 0 } : p.stats || null;
+    return { state, pid: p.pid || null, startedAt: p.startedAt || null, error: p.error || null, hint: p.hint || null, stats, wsl: this.viaWsl && this.isRunning() ? true : undefined, accel: this.isRunning() ? this.accel : null, ports: this.isRunning() ? this.ports : null, agent: this.agentInfo };
+  }
+
+  /**
+   * CPU (percent of this PC, like Hostwerk's own numbers) and memory of QEMU inside WSL, from /proc of its process there.
+   * Asked at most every 5 s and never waited for: the call returns what the last sample said. `wslHistory` keeps the
+   * last minutes for the lines on the VM page (Hostwerk's own history is that of wsl.exe).
+   */
+  wslStats() {
+    const now = Date.now();
+    if (!this.wslSampling && (!this.wslSample || now - this.wslSample.at >= 5000) && this.wsl) {
+      this.wslSampling = (async () => {
+        try {
+          const pid = Number(fs.readFileSync(path.join(this.dir, 'qemu.pid'), 'utf8'));
+          if (!(pid > 0)) return;
+          const r = await this.wsl.exec(['sh', '-c', `cat /proc/${pid}/stat /proc/${pid}/statm`], { timeout: 8000 });
+          const s = require('./wsl').parseProcStat(r.stdout);
+          if (!s) return;
+          const at = Date.now();
+          const prev = this.wslSample;
+          const cores = Math.max(1, require('os').cpus().length);
+          const cpu = prev && s.ticks >= prev.ticks && at > prev.at ? Math.round(Math.min(100, (((s.ticks - prev.ticks) * 1000) / (at - prev.at)) / cores) * 10) / 10 : 0; // 100 ticks a second = one core
+          this.wslSample = { at, ticks: s.ticks, stats: { cpu, memory: s.rss } };
+          this.wslHistory = [...(this.wslHistory || []), { t: at, cpu, memory: s.rss }].slice(-120);
+        } catch { /* keep the last sample */ } finally { this.wslSampling = null; }
+      })();
+    }
+    return this.wslSample ? this.wslSample.stats : null;
   }
 
   async allocPorts() {
@@ -48,10 +80,32 @@ class Runtime {
     // not with 3D: QEMU refuses VNC next to an OpenGL context ("Display vnc is incompatible with the GL context")
     const gl = require('./qemu-args').glMode(this.vm);
     const vnc = gl ? null : await require('./vnc').pickVncPort(U.freePort, avoid).catch(() => null);
-    for (const p of [qmp, qga, serial, vnc]) if (p) usedPorts.add(p);
-    return { qmp, qga, serial, vnc };
+    if (vnc) avoid.add(vnc);
+    // macOS: the port of this PC that leads to the shutdown service in the guest (server/macos.js)
+    const mac = this.vm.osType === 'macos' ? await U.freePort(serial + 1, avoid) : null;
+    for (const p of [qmp, qga, serial, vnc, mac]) if (p) usedPorts.add(p);
+    return { qmp, qga, serial, vnc, mac };
   }
-  releasePorts() { if (this.ports) for (const k of ['qmp', 'qga', 'serial', 'vnc']) if (this.ports[k]) usedPorts.delete(this.ports[k]); }
+  releasePorts() { if (this.ports) for (const k of ['qmp', 'qga', 'serial', 'vnc', 'mac']) if (this.ports[k]) usedPorts.delete(this.ports[k]); }
+
+  /**
+   * One word to the shutdown service in a macOS guest ("down", "ping") → its answer, or '' when nothing listens there
+   * (QEMU takes the connection either way and closes it when the guest refuses).
+   */
+  macHelper(word, wait = 5000) {
+    const port = this.ports && this.ports.mac;
+    if (!port || !this.isRunning()) return Promise.resolve('');
+    return new Promise((resolve) => {
+      let text = '';
+      const s = require('net').connect({ port, host: '127.0.0.1' });
+      const done = () => { clearTimeout(t); s.destroy(); resolve(text.trim()); };
+      const t = setTimeout(done, wait);
+      s.on('connect', () => s.write(`${word}\n`));
+      s.on('data', (d) => { text += d.toString('utf8'); if (/\n/.test(text)) done(); });
+      s.on('error', done);
+      s.on('close', done);
+    });
+  }
 
   /** Forwarded host ports must be free – QEMU only warns and starts without them otherwise. */
   async checkForwards() {
@@ -73,7 +127,23 @@ class Runtime {
     const arm = this.vm.arch === 'aarch64';
     if (arm && !(info.aarch64 && info.aarch64.system)) throw U.fail(428, 'QEMU for ARM (qemu-system-aarch64) was not found next to QEMU.');
     if (arm && !info.aarch64.firmware) throw U.fail(500, 'UEFI firmware for ARM (edk2-aarch64) was not found next to QEMU.');
-    const fw = arm ? info.aarch64.firmware : info.firmware;
+    // macOS (macos.js) needs KVM: on Linux QEMU's own, on Windows a QEMU inside WSL (wsl.js) – not WHPX, HVF or TCG
+    const mac = this.vm.osType === 'macos';
+    let wslInfo = null;
+    if (mac && info.platform === 'win32') {
+      if (!this.wsl) throw U.fail(500, 'The macOS engine (QEMU with KVM in WSL) is not available.');
+      wslInfo = await this.wsl.info();
+      if (!wslInfo.ready) wslInfo = await this.wsl.info({ fresh: true });
+      if (!wslInfo.ready) throw U.fail(428, 'The macOS engine (QEMU with KVM in WSL) is not set up on this PC yet.', null, 'NO_MAC_ENGINE');
+      if (wslInfo.memoryMb && this.vm.memoryMb > wslInfo.memoryMb - 1024) throw U.fail(409, 'WSL has {have} MB of memory, this VM wants {want} MB. Give the VM less memory, or raise “memory=” under [wsl2] in the file .wslconfig of your user folder and run “wsl --shutdown”.', { have: wslInfo.memoryMb, want: this.vm.memoryMb });
+    } else if (mac && info.accel !== 'kvm') {
+      throw U.fail(409, info.platform === 'darwin' ? 'macOS VMs are not available on a Mac host yet – QEMU needs KVM for them.' : 'macOS VMs need QEMU with KVM – switch on virtualisation and KVM on this PC.');
+    }
+    if (mac && !(this.vm.macos && fs.existsSync(path.join(this.dir, this.vm.macos.opencore)))) throw U.fail(404, 'The boot disk (OpenCore) of this macOS VM is missing in the VM folder.');
+    if (mac && this.vm.macos.recovery && !fs.existsSync(path.join(this.dir, this.vm.macos.recovery))) throw U.fail(404, 'Disk {file} is missing in the VM folder.', { file: this.vm.macos.recovery });
+    this.viaWsl = !!wslInfo;
+    // the variable store is copied from this PC's QEMU; QEMU in WSL reads the firmware code of its own installation
+    const fw = arm ? info.aarch64.firmware : wslInfo ? (info.firmware ? { code: wslInfo.firmware.code, vars: info.firmware.vars } : null) : info.firmware;
     if (this.vm.firmware === 'uefi' || arm) {
       if (!fw) throw U.fail(500, 'UEFI firmware (edk2/OVMF) was not found next to QEMU.');
       const vars = path.join(this.dir, 'vars.fd');
@@ -105,9 +175,12 @@ class Runtime {
         if (!this.prepareKey) throw U.fail(409, 'The key of the encrypted disk is missing.');
         keyFile = await this.prepareKey();
       }
-      const args = buildArgs(this.vm, { dir: this.dir, accel: arm ? ['tcg'] : info.accelArgs, firmware: fw, ports: this.ports, lanAllowed: this.lanAllowed(), loadvm, nets, keyFile });
-      this.accel = arm ? 'tcg' : info.accel;
-      this.rebootByRestart = !arm && rebootByRestart(this.vm, info.accelArgs);
+      const accelArgs = arm ? ['tcg'] : this.viaWsl ? ['kvm'] : info.accelArgs;
+      const args = buildArgs(this.vm, { dir: this.dir, accel: accelArgs, firmware: fw, ports: this.ports, lanAllowed: this.lanAllowed(), loadvm, nets, keyFile, ...(this.viaWsl ? { platform: 'linux', mapPath: (p) => this.qemuPath(p) } : {}) });
+      this.accel = arm ? 'tcg' : this.viaWsl ? 'kvm' : info.accel;
+      this.rebootByRestart = !arm && rebootByRestart(this.vm, accelArgs);
+      // QEMU inside WSL: Hostwerk's process is wsl.exe running the start script – it ends when QEMU ends, and the other way round
+      const launch = this.viaWsl ? this.wsl.launch(args, this.dir) : { cmd: arm ? info.aarch64.system : info.system, args };
       this.restartPending = false; this.shutdownSeen = false; this.stopRequested = false;
       this.proc = (this.registry && this.registry.get(this.procId)) || this.proc || new this.Proc(this.procId, this.vm.name);
       this.detached = false;
@@ -115,13 +188,15 @@ class Runtime {
       this.paused = false;
       try { fs.rmSync(path.join(this.dir, 'qemu.pid'), { force: true }); } catch { /* egal */ }
       await this.proc.start({
-        cmd: arm ? info.aarch64.system : info.system, args, cwd: this.dir,
+        cmd: launch.cmd, args: launch.args, cwd: this.dir,
         // "Own window": Hostwerk starts programs with windowsHide, which on Windows hides QEMU's SDL window too (seen
         // live: no visible window). Hostwerk before this option ignores it – the window stays hidden there.
         hide: this.vm.display !== 'window',
         ready: async () => {
           const q = new Qmp({ port: this.ports.qmp });
-          await q.connect(30000);
+          // Through WSL the start can take long (seen live: 32 s without a line from QEMU after WSL had been idle for
+          // 44 minutes, under a second right after) – wait longer there. A QEMU that ends meanwhile ends the wait.
+          await q.connect(this.viaWsl ? 150000 : 30000);
           this.qmp = q;
           q.on('event', (e) => this.onEvent(e));
           q.on('close', () => { if (this.qmp === q) this.qmp = null; });
@@ -208,7 +283,7 @@ class Runtime {
   }
   get runFile() { return path.join(this.dir, 'run.json'); }
   saveRunState() {
-    try { fs.writeFileSync(this.runFile, JSON.stringify({ pid: (this.proc && this.proc.info().pid) || null, ports: this.ports, accel: this.accel, rebootByRestart: !!this.rebootByRestart, nets: this.nets, at: Date.now() })); } catch { /* only for a later takeover */ }
+    try { fs.writeFileSync(this.runFile, JSON.stringify({ pid: (this.proc && this.proc.info().pid) || null, ports: this.ports, accel: this.accel, rebootByRestart: !!this.rebootByRestart, nets: this.nets, wsl: !!this.viaWsl, at: Date.now() })); } catch { /* only for a later takeover */ }
   }
   /** A QEMU of this VM still runs (Hostwerk's process registry) – take it over. → true when taken over */
   async adopt() {
@@ -217,7 +292,7 @@ class Runtime {
     let st = null;
     try { st = JSON.parse(fs.readFileSync(this.runFile, 'utf8')); } catch { return false; }
     if (!st || !st.ports || !st.ports.qmp) return false;
-    this.proc = p; this.ports = st.ports; this.accel = st.accel || null; this.rebootByRestart = !!st.rebootByRestart;
+    this.proc = p; this.ports = st.ports; this.accel = st.accel || null; this.rebootByRestart = !!st.rebootByRestart; this.viaWsl = !!st.wsl;
     this.restartPending = false; this.restarting = false; this.detached = false; this.shutdownSeen = false; this.stopRequested = false;
     for (const k of ['qmp', 'qga', 'serial', 'vnc']) if (this.ports[k]) usedPorts.add(this.ports[k]);
     this.hookProc();
@@ -274,7 +349,7 @@ class Runtime {
     if (this.qmp) { this.qmp.close(); this.qmp = null; }
     if (this.serial.sock) { try { this.serial.sock.destroy(); } catch { /* egal */ } this.serial.sock = null; }
     this.releasePorts();
-    this.paused = false; this.agentInfo = null; this.lastShot = null;
+    this.paused = false; this.agentInfo = null; this.lastShot = null; this.wslSample = null; this.wslHistory = [];
     clearTimeout(this.agentTimer);
     this.onChange('stopped');
   }
@@ -288,9 +363,19 @@ class Runtime {
    */
   async settleRestart() { if (this.restartTask) await this.restartTask; }
 
-  async shutdown({ timeout = 90000 } = {}) {
+  async shutdown({ timeout = 90000, strict = false } = {}) {
     await this.settleRestart();
     if (!this.isRunning()) return;
+    if (this.vm.osType === 'macos') {
+      // No power button for macOS (it does not answer it, see server/macos.js) – its own service shuts it down
+      if (!/^ok/.test(await this.macHelper('down'))) {
+        if (strict) throw U.fail(409, 'macOS does not shut down from here yet: the shutdown service is missing in the VM (see “macOS” on the overview). Shut macOS down from its Apple menu, or use “Power off”.', null, 'MAC_NO_HELPER');
+        return this.powerOff(); // Hostwerk quits: waiting would change nothing
+      }
+      this.stopRequested = true;
+      await this.proc.stop({ timeout, graceful: async () => {} });
+      return undefined;
+    }
     this.stopRequested = true; // our own stop: the exit needs no wait for a guest-reset
     await this.ensureQmp();
     await this.proc.stop({
@@ -310,6 +395,14 @@ class Runtime {
     await this.ensureQmp();
     await this.proc.stop({ timeout: 5000, graceful: async () => { if (this.qmp) await this.qmp.exec('quit').catch(() => {}); } });
   }
+  /** Bytes the guest read from and wrote to its disks since QEMU started (QMP query-blockstats). */
+  async diskStats() {
+    const list = await this.needQmp().exec('query-blockstats', undefined, 5000);
+    const ids = new Set((this.vm.disks || []).map((k) => k.id));
+    let written = 0; let read = 0;
+    for (const x of Array.isArray(list) ? list : []) if (ids.has(x.device) && x.stats) { written += Number(x.stats.wr_bytes) || 0; read += Number(x.stats.rd_bytes) || 0; }
+    return { written, read };
+  }
   async pause() { await this.needQmp().exec('stop'); this.paused = true; this.onChange('paused'); }
   async resume() { await this.needQmp().exec('cont'); this.paused = false; this.onChange('resumed'); }
   async reset() {
@@ -328,7 +421,7 @@ class Runtime {
     const file = path.join(this.dir, '.screen.png');
     this.shooting = (async () => {
       try {
-        await q.exec('screendump', { filename: file, format: 'png' }, 10000);
+        await q.exec('screendump', { filename: this.qemuPath(file), format: 'png' }, 10000);
         const png = fs.readFileSync(file);
         const etag = crypto.createHash('sha1').update(png).digest('hex').slice(0, 16);
         this.lastShot = { png, etag, t: Date.now() };
@@ -436,10 +529,15 @@ class Runtime {
     const t = String(text || '');
     if (!t || t.length > 4000) throw U.fail(400, 'Text: 1 to 4000 characters.');
     const q = this.needQmp();
+    // QEMU answers send-key at once and presses the keys afterwards. macOS reads its USB keyboard slowly: with 15 ms
+    // presses it lost letters and kept Shift down in the live test ("cer" for "clear"); 60 ms presses with a pause, one
+    // after the other, arrived complete.
+    const [hold, gap] = this.vm.osType === 'macos' ? [60, 110] : [15, 12];
     for (const keys of K.textToKeys(t, this.vm.keyboard || 'us')) {
-      await q.exec('send-key', { keys: keys.map((k) => ({ type: 'qcode', data: k })), 'hold-time': 15 });
-      await U.sleep(12);
+      await q.exec('send-key', { keys: keys.map((k) => ({ type: 'qcode', data: k })), 'hold-time': hold });
+      await U.sleep(gap);
     }
+    await U.sleep(hold); // the last key is up before the answer – a key sent right after (Enter) must not overtake the text
   }
 
   /** Presses Enter every 0.7 s for `ms` – catches the short "press any key to boot from CD" window of Windows ISOs. */
@@ -457,7 +555,7 @@ class Runtime {
   async changeCd(iso) {
     const q = this.needQmp();
     if (!iso) { await q.exec('eject', { id: 'cdrom0', force: true }); return; }
-    await q.exec('blockdev-change-medium', { id: 'cdrom0', filename: iso, format: 'raw', 'read-only-mode': 'read-only' });
+    await q.exec('blockdev-change-medium', { id: 'cdrom0', filename: this.qemuPath(iso), format: 'raw', 'read-only-mode': 'read-only' });
   }
 
   // Port forwarding exists only in the user network (NAT) – a bridged VM is reachable directly

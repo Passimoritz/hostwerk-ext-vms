@@ -16,7 +16,7 @@
  */
 const { fail, macFor, clamp } = require('./util');
 
-const OS_TYPES = ['linux', 'windows', 'other'];
+const OS_TYPES = ['linux', 'windows', 'other', 'macos'];
 const BUSES = ['virtio', 'sata', 'nvme'];
 const NIC_MODELS = ['virtio', 'e1000e', 'rtl8139'];
 const NET_MODES = ['user', 'none', 'bridge'];
@@ -34,6 +34,8 @@ const ARCHES = ['x86_64', 'aarch64'];
 function defaultsFor(osType, arch = 'x86_64') {
   if (arch === 'aarch64') return { cpus: 2, memoryMb: 2048, firmware: 'uefi', bus: 'virtio', model: 'virtio', vga: 'virtio', diskGb: osType === 'other' ? 10 : 20 };
   if (osType === 'windows') return { cpus: 4, memoryMb: 8192, firmware: 'uefi', bus: 'sata', model: 'e1000e', vga: 'std', diskGb: 80 };
+  // macOS (macos.js): SATA disk, virtio network (driver since macOS 11), VMware graphics – what macOS brings drivers for
+  if (osType === 'macos') return { cpus: 4, memoryMb: 8192, firmware: 'uefi', bus: 'sata', model: 'virtio', vga: 'vmware', diskGb: 80 };
   if (osType === 'other') return { cpus: 2, memoryMb: 2048, firmware: 'bios', bus: 'sata', model: 'e1000e', vga: 'std', diskGb: 20 };
   return { cpus: 2, memoryMb: 2048, firmware: 'bios', bus: 'virtio', model: 'virtio', vga: 'std', diskGb: 20 };
 }
@@ -76,6 +78,7 @@ function cleanVm(input, { prev = null, host = { cpus: 8, memoryMb: 16384 }, lanA
   const osType = pick(b.osType ?? base.osType, OS_TYPES, 'linux');
   const arch = pick(b.arch ?? base.arch, ARCHES, 'x86_64');
   if (arch === 'aarch64' && osType === 'windows') throw fail(400, 'Windows on ARM is not supported – choose Linux or Other.');
+  if (arch === 'aarch64' && osType === 'macos') throw fail(400, 'macOS for ARM runs on Apple hardware only – choose the PC (x86-64) version.');
   const d = defaultsFor(osType, arch);
   const name = String(b.name ?? base.name ?? '').trim();
   if (!NAME_RE.test(name)) throw fail(400, 'Name: 1–60 characters, without < > " | ? * \\ /.');
@@ -145,10 +148,25 @@ function cleanVm(input, { prev = null, host = { cpus: 8, memoryMb: 16384 }, lanA
     if (vm.vga !== 'virtio') vm.vga = 'virtio';
     if (vm.disks.some((k) => k.bus === 'sata')) throw fail(400, 'ARM VMs have no SATA controller – use virtio or NVMe disks.');
   } else delete vm.arch;
+  // macOS: UEFI only, no memory below 4 GB (the installer stops), nothing macOS has no driver for
+  if (osType === 'macos') {
+    vm.firmware = 'uefi';
+    if (vm.memoryMb < 4096) throw fail(400, 'macOS needs at least 4096 MB of memory.');
+    if (!['vmware', 'std'].includes(vm.vga)) vm.vga = 'vmware';
+    if (vm.net.mode === 'bridge') throw fail(400, 'macOS VMs use the normal network (NAT) – a network bridge is not available for them.');
+    if (vm.nets.length) throw fail(400, 'Internal networks are not available for macOS VMs.');
+    if (vm.disks.some((k) => k.encrypted)) throw fail(400, 'Encrypted disks are not available for macOS VMs.');
+    vm.sound = false;
+    vm.display = 'web';
+    const m = base.macos || b.macos || {};
+    const fileOk = (f) => typeof f === 'string' && /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(f) && !f.includes('..');
+    vm.macos = { version: String(m.version || '').slice(0, 24), opencore: fileOk(m.opencore) ? m.opencore : 'opencore.qcow2', recovery: fileOk(m.recovery) ? m.recovery : null };
+    vm.net.model = require('./macos').nicFor(vm.macos.version); // older systems have no virtio driver
+  } else delete vm.macos;
   if (vm.disks.length > 8) throw fail(400, 'At most 8 disks.');
   const ids = new Set();
   for (const k of vm.disks) { if (ids.has(k.id)) throw fail(400, 'Disk {id} exists twice.', { id: k.id }); ids.add(k.id); }
-  const cds = vm.drivers ? 3 : 2; // CD drive + seed (+ driver CD for Windows)
+  const cds = osType === 'macos' ? 3 : vm.drivers ? 3 : 2; // CD drive + seed (+ driver CD for Windows); macOS: boot disk, installer, CD drive
   if (vm.disks.filter((k) => k.bus === 'sata').length + cds > 6) throw fail(400, 'At most {n} SATA disks (the controller has 6 ports, {cds} are for CD drives).', { n: 6 - cds, cds });
   return vm;
 }

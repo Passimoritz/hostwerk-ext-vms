@@ -27,6 +27,7 @@ const { listTaps } = require('./tap');
 const A = require('./apps');
 const GF = require('./guest-files');
 const OVA = require('./ova');
+const MAC = require('./macos');
 
 const ISO_RE = /\.(iso|img)$/i;
 const DISK_IMPORT_RE = /\.(qcow2?|vdi|vmdk|vhdx?|img|raw)$/i;
@@ -68,6 +69,7 @@ class VmManager {
     this.root = o.root;
     this.qhost = o.qhost; this.vbox = o.vbox; this.Proc = o.Proc; this.registry = o.registry || null;
     this.runJob = o.runJob; this.downloadFile = o.downloadFile; this.fetchText = o.fetchText;
+    this.releases = o.releases || null; // new versions without an update (releases.js)
     this.broadcast = o.broadcast || (() => {});
     this.hostRes = o.host || { cpus: os.cpus().length, memoryMb: Math.round(os.totalmem() / 1048576) };
     this.platform = o.platform || process.platform;
@@ -87,6 +89,10 @@ class VmManager {
     this.hyperv = o.hyperv || null;
     this.ai = o.ai || null;
     this.appStates = new Map(); // id → last state of the app setup / start script in the guest
+    // macOS guests (macos.js): on Windows through QEMU with KVM inside WSL (wsl.js); `macRequest` only for the tests
+    this.wsl = o.wsl || null;
+    this.macSamples = new Map(); // id → [{ t, b }] bytes written over the last minute (installation progress)
+    this.macRequest = o.macRequest || undefined; this.macKey = o.macKey || undefined;
     fs.mkdirSync(this.root, { recursive: true });
     this.load();
   }
@@ -347,7 +353,7 @@ class VmManager {
     if (!r) {
       r = new Runtime(this.get(id), {
         qhost: this.qhost, Proc: this.Proc, registry: this.registry, dir: this.dirOf(id), lanAllowed: () => this.lanAllowed(),
-        switches: this.switches,
+        switches: this.switches, wsl: this.wsl,
         currentVm: () => (this.vms.has(id) ? this.get(id) : null),
         prepareKey: () => this.writeKeyFile(id, this.keyOf(this.get(id))),
         checkTap: async (name) => { const list = await this.listTapsFn().catch(() => []); if (!list.some((x) => x.name === name)) throw U.fail(409, 'The TAP adapter “{name}” was not found on this PC – install TAP-Windows (OpenVPN) or choose another network.', { name }); },
@@ -412,7 +418,115 @@ class VmManager {
     const [qemu, vboxVersion] = await Promise.all([this.qhost.info({ fresh }), this.vbox ? this.vbox.version().catch(() => null) : null]);
     let freeGb = null;
     try { const s = fs.statfsSync(this.root); freeGb = Math.round((s.bavail * s.bsize) / 2 ** 30); } catch { /* egal */ }
-    return { qemu, vbox: { installed: !!vboxVersion, version: vboxVersion }, host: { ...this.hostRes, freeGb, platform: this.platform }, install: installPlan(this.platform), root: this.root, config: this.config() };
+    return { qemu, vbox: { installed: !!vboxVersion, version: vboxVersion }, host: { ...this.hostRes, freeGb, platform: this.platform }, install: installPlan(this.platform), root: this.root, config: this.config(), macos: await this.macEngine({ fresh }).catch(() => ({ supported: false, ready: false, via: null, note: 'error', versions: [] })) };
+  }
+
+  /* ---------------- macOS guests (macos.js) ---------------- */
+  /**
+   * Can this PC run macOS guests, and through what? Windows: QEMU with KVM in Hostwerk's WSL distribution (set up with
+   * the first macOS VM); Linux: QEMU's own KVM; a Mac as the host: not yet.
+   * → { supported, via: 'wsl'|'kvm'|null, ready, note, memoryMb, versions }
+   */
+  async macEngine({ fresh = false } = {}) {
+    const versions = MAC.list(this.provenMac());
+    if (this.platform === 'win32') {
+      const w = this.wsl ? await this.wsl.info({ fresh }) : null;
+      return { supported: !!w, via: 'wsl', ready: !!(w && w.ready), wsl: !!(w && w.wsl), note: w ? w.note : 'no-wsl', memoryMb: w ? w.memoryMb : null, versions };
+    }
+    if (this.platform === 'linux') {
+      const q = await this.qhost.info({ fresh });
+      const ok = !!q.installed && q.accel === 'kvm';
+      return { supported: true, via: 'kvm', ready: ok, note: ok ? null : !q.installed ? 'no-qemu' : 'no-kvm', memoryMb: null, versions };
+    }
+    return { supported: false, via: null, ready: false, note: 'host', memoryMb: null, versions };
+  }
+  /** Makes the engine for macOS guests ready – on Windows: Hostwerk's own WSL distribution with QEMU (once, ~150 MB). */
+  async ensureMacEngine(job, from = 0, to = 15) {
+    const e = await this.macEngine({ fresh: true });
+    if (e.ready) return e;
+    if (!e.supported) throw U.fail(400, 'macOS VMs are not available on this computer – they need a PC with Windows 11 (WSL) or Linux (KVM).');
+    if (e.via !== 'wsl') throw U.fail(409, 'macOS VMs need QEMU with KVM – switch on virtualisation and KVM on this PC.');
+    if (!e.wsl) throw U.fail(428, 'WSL is not installed on this PC. Open a terminal as administrator, run “wsl --install --no-distribution” and restart Windows.', null, 'NO_WSL');
+    job.status(U.T('Setting up the macOS engine (QEMU with KVM in WSL) …'));
+    const base = 'https://dl-cdn.alpinelinux.org/alpine/latest-stable/releases/x86_64/';
+    const r = catalog.parseAlpineYaml(await this.fetchText(`${base}latest-releases.yaml`), 'alpine-minirootfs');
+    if (!r) throw new Error(U.T('Alpine release list could not be read.'));
+    fs.mkdirSync(this.imageDir, { recursive: true });
+    const tar = path.join(this.imageDir, r.file);
+    if (!(fs.existsSync(tar) && (await hashFile(tar, 'sha256')) === r.hash)) {
+      fs.rmSync(tar, { force: true });
+      await this.downloadFile(base + r.file, tar, { sha256: r.hash, onProgress: (got, total) => { if (total) job.progress(from + ((to - from) * 0.3 * got) / total); } });
+      writeJson(`${tar}.json`, { id: 'alpine-minirootfs', label: `Alpine Linux ${r.version || ''} (WSL)`.replace('  ', ' '), url: base + r.file, hash: r.hash, algo: 'sha256', t: Date.now() });
+    }
+    job.progress(from + (to - from) * 0.4);
+    await this.wsl.setup({ tar, dir: path.join(this.root, '.wsl'), log: (l) => { if (l) job.log(l); } });
+    job.progress(to);
+    this.changed(null, 'engines');
+    return this.macEngine();
+  }
+  /** OpenCore boot disk (fixed commit, fixed SHA-256) in the image cache. */
+  async ensureOpenCore(job) {
+    const o = MAC.OPENCORE;
+    const dest = path.join(this.imageDir, o.file);
+    if (fs.existsSync(dest) && (await hashFile(dest, 'sha256')) === o.sha256) return dest;
+    fs.mkdirSync(this.imageDir, { recursive: true });
+    fs.rmSync(dest, { force: true });
+    job.status(U.T('Downloading {name} …', { name: 'OpenCore' }));
+    await this.downloadFile(o.url, dest, { sha256: o.sha256 });
+    if ((await hashFile(dest, 'sha256')) !== o.sha256) { fs.rmSync(dest, { force: true }); throw new Error(U.T('The download is damaged (checksum does not match) – please try again.')); }
+    writeJson(`${dest}.json`, { id: 'opencore', label: 'OpenCore (macOS boot disk)', url: o.url, hash: o.sha256, algo: 'sha256', t: Date.now() });
+    return dest;
+  }
+  /** How far the macOS installation is (macos.js installProgress) – asked by the VM page every few seconds. */
+  async macInstallProgress(id, now = Date.now()) {
+    const vm = this.get(id);
+    if (!vm.macos) throw U.fail(409, 'This is not a macOS VM.');
+    if (!vm.macos.recovery || !this.isRunning(id)) { this.macSamples.delete(id); return { active: false }; }
+    const ver = MAC.get(vm.macos.version);
+    const s = await this.rt(id).diskStats();
+    let h = this.macSamples.get(id) || [];
+    if (h.length && s.written < h[h.length - 1].b) h = []; // QEMU was started again – its counter began at zero
+    h.push({ t: now, b: s.written });
+    while (h.length > 2 && now - h[0].t > 60000) h.shift();
+    this.macSamples.set(id, h);
+    const span = (now - h[0].t) / 1000;
+    return MAC.installProgress({ written: s.written, total: ver && ver.prepareGb ? ver.prepareGb * 2 ** 30 : null, rate: span >= 10 ? (s.written - h[0].b) / span : null });
+  }
+  /** macOS is installed: the installer disk (Apple's recovery image, ~1 GB) leaves the VM. */
+  /** The shutdown service in a macOS guest: is it there (only a running VM can tell), and the line that installs it. */
+  async macHelper(id) {
+    const vm = this.get(id);
+    if (vm.osType !== 'macos') throw U.fail(409, 'This is not a macOS VM.');
+    const r = this.runtimes.get(id);
+    const running = !!(r && r.isRunning());
+    const answer = running ? await r.macHelper('ping') : '';
+    // A running service names its macOS – also after an upgrade inside the VM
+    const release = (/^hostwerk (\d+(?:\.\d+){0,2})$/m.exec(answer) || [])[1] || null;
+    if (release) this.markProven(MAC.idForRelease(release));
+    return { running, installed: running ? /hostwerk/.test(answer) : null, release, command: MAC.helperCommand() };
+  }
+
+  /* Versions installed on this PC – "recommended" moves to the newest of them (and of the tested ones) by itself. */
+  get provenFile() { return path.join(this.root, '.macos.json'); }
+  provenMac() { const d = readJson(this.provenFile, {}); return Object.keys((d && d.proven) || {}); }
+  markProven(versionId) {
+    if (!versionId || !MAC.get(versionId)) return;
+    const d = readJson(this.provenFile, {}) || {};
+    if (d.proven && d.proven[versionId]) return;
+    writeJson(this.provenFile, { ...d, proven: { ...d.proven, [versionId]: Date.now() } });
+    this.changed(null, 'engines');
+  }
+
+  async removeMacInstaller(id) {
+    const vm = this.get(id);
+    if (!vm.macos || !vm.macos.recovery) throw U.fail(409, 'This VM has no macOS installer disk.');
+    this.requireStopped(id, 'remove the installer');
+    fs.rmSync(path.join(this.dirOf(id), vm.macos.recovery), { force: true });
+    vm.macos = { ...vm.macos, recovery: null };
+    this.markProven(vm.macos.version); // the installer goes when macOS runs from its own disk
+    this.save(vm);
+    this.changed(id, 'updated');
+    return this.view(vm);
   }
 
   /** Installs QEMU (Windows: winget – Windows asks for administrator rights once). */
@@ -430,6 +544,16 @@ class VmManager {
     }, { key: 'vms-install-qemu' });
   }
 
+  /* ---------------- New versions (releases.js) ---------------- */
+  /** Waits at most `wait` ms – a slow line finishes in the background and the next look shows it. */
+  async refreshReleases({ force = false, wait = 2500 } = {}) {
+    if (!this.releases) return false;
+    let t;
+    const done = await Promise.race([this.releases.refresh({ force }).catch(() => false), new Promise((r) => { t = setTimeout(() => r(false), wait); })]);
+    clearTimeout(t);
+    return done;
+  }
+
   /* ---------------- Images ---------------- */
   get imageDir() { return path.join(this.root, '.images'); }
   listImages() {
@@ -443,6 +567,9 @@ class VmManager {
   removeImage(file) {
     const f = path.basename(String(file || ''));
     if (!f || f.startsWith('.')) throw U.fail(400, 'Invalid file.');
+    const used = path.resolve(this.imageDir, f).toLowerCase();
+    const by = [...this.vms.values()].filter((v) => v.cdrom && path.resolve(v.cdrom).toLowerCase() === used);
+    if (by.length) throw U.fail(409, 'This image is still inserted in: {list}.', { list: by.map((v) => v.name).join(', ') });
     fs.rmSync(path.join(this.imageDir, f), { force: true });
     fs.rmSync(path.join(this.imageDir, `${f}.json`), { force: true });
   }
@@ -545,9 +672,18 @@ class VmManager {
    * Returns the job; the VM shows up at once (state "creating").
    */
   create(body) {
-    const b = body || {};
+    let b = body || {};
     const source = String(b.source || 'empty');
-    if (!['cloud', 'iso', 'empty', 'disk', 'ova', 'template', 'clone', 'vbox'].includes(source)) throw U.fail(400, 'Unknown source.');
+    if (!['cloud', 'iso', 'empty', 'disk', 'ova', 'template', 'clone', 'vbox', 'macos'].includes(source)) throw U.fail(400, 'Unknown source.');
+    // macOS (macos.js): Apple's recovery image as the installer, OpenCore as the boot disk – everything else is fixed
+    const macVersion = source === 'macos' ? MAC.get(b.version || MAC.defaultVersion(this.provenMac()).id) : null;
+    if (source === 'macos') {
+      if (!macVersion) throw U.fail(400, 'Unknown macOS version.');
+      if (!['win32', 'linux'].includes(this.platform)) throw U.fail(400, 'macOS VMs are not available on this computer – they need a PC with Windows 11 (WSL) or Linux (KVM).');
+      if (b.encrypt) throw U.fail(400, 'Encrypted disks are not available for macOS VMs.');
+      if (b.diskGb != null && b.diskGb !== '' && Number(b.diskGb) < 40) throw U.fail(400, 'macOS needs a disk of at least 40 GB.');
+      b = { ...b, osType: 'macos', osLabel: macVersion.label, firmware: 'uefi', arch: undefined, bus: 'sata', nets: [], ssh: false, macos: { version: macVersion.id, opencore: 'opencore.qcow2', recovery: null } };
+    } else if (b.osType === 'macos' && !['template', 'clone'].includes(source)) throw U.fail(400, 'Create macOS VMs with the source “macOS”.');
     let entry = null;
     if (source === 'cloud' || (source === 'iso' && b.image)) {
       entry = catalog.get(b.image);
@@ -578,13 +714,13 @@ class VmManager {
     if (source === 'template' && !base.template) throw U.fail(400, 'This VM is not a template.');
     if (source === 'clone') this.requireStopped(base.id, 'copy it');
     const diskGb = b.diskGb != null && b.diskGb !== '' ? Number(b.diskGb) : app ? app.diskGb : S.defaultsFor(b.osType, archOf || 'x86_64').diskGb;
-    if (['cloud', 'iso', 'empty'].includes(source)) S.diskBytes(diskGb);
+    if (['cloud', 'iso', 'empty', 'macos'].includes(source)) S.diskBytes(diskGb);
     // Encrypted disk (#15): new disks only (cloud image, installer, empty); copies of an encrypted VM stay encrypted
     if (b.encrypt && !['cloud', 'iso', 'empty'].includes(source)) throw U.fail(400, 'Encryption is offered for new disks (ready-made Linux, ISO, empty) – encrypt other VMs afterwards under Hardware.');
     if (base && base.encryption && (source === 'template' || b.linked)) throw U.fail(409, 'Encrypted VMs cannot have linked clones – make a full copy.');
     const crypt = b.encrypt ? this.newEncryption() : null;
     const baseKey = source === 'clone' && base.encryption ? this.keyOf(base) : null;
-    const vm = this.plan({ ...(base ? { cpus: base.cpus, memoryMb: base.memoryMb, osType: base.osType, firmware: base.firmware, vga: base.vga, osLabel: base.osLabel, arch: base.arch, net: { model: base.net.model, forwards: [] } } : {}), ...(app && !b.memoryMb ? { memoryMb: Math.min(app.memoryMb, Math.max(512, this.hostRes.memoryMb - 1024)) } : {}), ...b, ...(archOf ? { arch: archOf } : base ? { arch: base.arch } : { arch: undefined }), osType: b.osType || (base && base.osType) || (entry && entry.osType) || 'linux', osLabel: b.osLabel || (entry && entry.label) || (base && base.osLabel) || '' });
+    const vm = this.plan({ ...(base ? { cpus: base.cpus, memoryMb: base.memoryMb, osType: base.osType, firmware: base.firmware, vga: base.vga, osLabel: base.osLabel, arch: base.arch, net: { model: base.net.model, forwards: [] }, ...(base.macos ? { macos: { ...base.macos } } : {}) } : {}), ...(app && !b.memoryMb ? { memoryMb: Math.min(app.memoryMb, Math.max(512, this.hostRes.memoryMb - 1024)) } : {}), ...b, ...(archOf ? { arch: archOf } : base ? { arch: base.arch } : { arch: undefined }), osType: b.osType || (base && base.osType) || (entry && entry.osType) || 'linux', osLabel: b.osLabel || (entry && entry.label) || (base && base.osLabel) || '' });
     const seedOpts = source === 'cloud' ? { hostname: b.hostname || hostnameFrom(b.name), user: b.user || entry.user, password: b.password, sshKeys: b.sshKeys, timezone: b.timezone, keyboard: b.keyboard, network: vm.nets.some((x) => x.ip) ? { mac: vm.net.mac, internal: vm.nets.filter((x) => x.ip) } : null, app: app ? app.id : null, startCommands: b.startCommands, startScript: b.startScript } : null;
     if (seedOpts) seedFiles(seedOpts); // validate before the job
     if (base) vm.disks = base.disks.map((k) => ({ ...k }));
@@ -624,6 +760,19 @@ class VmManager {
           vm.seed = 'unattend.iso';
           vm.install = { state: 'running', startedAt: Date.now(), user: unattend.user };
         }
+      } else if (source === 'macos') {
+        const ver = MAC.get(vm.macos.version);
+        await this.ensureMacEngine(job, 0, 15);
+        const oc = await this.ensureOpenCore(job);
+        job.progress(18);
+        job.status(U.T('Downloading {name} …', { name: `${ver.label} (Recovery)` }));
+        const dmg = await MAC.fetchRecovery(ver, this.imageDir, { request: this.macRequest, key: this.macKey, onProgress: (got, total) => { if (total) job.progress(18 + (62 * got) / total); }, log: (l) => job.log(l) });
+        job.status(U.T('Preparing the disk …'));
+        fs.copyFileSync(oc, path.join(dir, vm.macos.opencore));
+        // Apple's image is a compressed .dmg – QEMU needs it as a plain disk; a copy per VM, removed after the installation
+        await this.qhost.convert(dmg, path.join(dir, 'recovery.qcow2'), { srcFormat: 'dmg', compress: true, onProgress: (p) => job.progress(80 + p * 0.18) });
+        vm.macos = { ...vm.macos, recovery: 'recovery.qcow2' };
+        await this.qhost.create(path.join(dir, 'disk0.qcow2'), S.diskBytes(diskGb));
       } else if (source === 'empty' && wantDrivers) {
         await this.qhost.create(path.join(dir, 'disk0.qcow2'), S.diskBytes(diskGb), { key });
         vm.drivers = await this.ensureDrivers(job, 0, 95);
@@ -647,6 +796,13 @@ class VmManager {
         vm.ssh = base.ssh || null; vm.cloud = base.cloud || null;
       } else if (source === 'vbox') {
         await this.importVboxInto(vm, b.uuid, job);
+      }
+      // Copies of a macOS VM bring its boot disk along (and the installer, while it is still there)
+      if (base && base.macos && vm.macos) {
+        fs.copyFileSync(path.join(this.dirOf(base.id), base.macos.opencore), path.join(dir, vm.macos.opencore));
+        const rec = base.macos.recovery && path.join(this.dirOf(base.id), base.macos.recovery);
+        if (rec && fs.existsSync(rec)) fs.copyFileSync(rec, path.join(dir, vm.macos.recovery)); else vm.macos = { ...vm.macos, recovery: null };
+        if (source === 'template' && fs.existsSync(path.join(this.dirOf(base.id), 'vars.fd'))) fs.copyFileSync(path.join(this.dirOf(base.id), 'vars.fd'), path.join(dir, 'vars.fd'));
       }
       delete vm.creating;
       vm.snapshots = {};
@@ -816,6 +972,11 @@ class VmManager {
     if (vm.linkedTo && !this.vms.has(vm.linkedTo)) throw U.fail(409, 'The template of this linked clone is missing.');
     const mem = S.memoryCheck(this.runningMemoryMb(id), vm.memoryMb, this.hostRes.memoryMb);
     if (mem.level === 'err') throw U.fail(409, 'Not enough memory: the running VMs and this one would need {total} MB of {host} MB.', { total: mem.total, host: this.hostRes.memoryMb });
+    // A macOS VM that came from elsewhere (moved folder, restored backup): the engine is set up with its first start,
+    // as it is when a macOS VM is created here (a minute or two, once)
+    if (vm.osType === 'macos' && this.platform === 'win32' && this.wsl && !(await this.macEngine()).ready) {
+      await this.withBusy(id, 'Setting up the macOS engine', () => this.ensureMacEngine({ status() {}, progress() {}, log() {} }));
+    }
     if (!vm.seed && fs.existsSync(path.join(this.dirOf(id), 'unattend.iso'))) fs.rmSync(path.join(this.dirOf(id), 'unattend.iso'), { force: true }); // after the installation
     if (vm.encryption) this.keyOf(vm); // locked (moved here, key not entered yet) → clear message before anything starts
     this.checkNets(vm);
@@ -834,7 +995,7 @@ class VmManager {
     this.get(id);
     const r = this.runtimes.get(id);
     if (!r || (!r.isRunning() && !r.restartTask)) return { state: 'stopped' }; // restartTask: QEMU comes back after a guest restart
-    if (force) await r.powerOff(); else await r.shutdown();
+    if (force) await r.powerOff(); else await r.shutdown({ strict: true });
     return r.status();
   }
   async restart(id) { await this.stop(id); return this.start(id); }
@@ -1000,7 +1161,8 @@ class VmManager {
   }
 
   /* ---------------- Remove ---------------- */
-  async remove(id) {
+  /** Deletes the VM folder with all disks and snapshots; its backups only when asked (`backups`). */
+  async remove(id, { backups = false } = {}) {
     const vm = this.get(id);
     const clones = [...this.vms.values()].filter((x) => x.linkedTo === id);
     if (clones.length) throw U.fail(409, 'Linked clones still use this VM: {list}.', { list: clones.map((x) => x.name).join(', ') });
@@ -1008,10 +1170,17 @@ class VmManager {
     const r = this.runtimes.get(id);
     if (r && r.proc && this.registry) this.registry.delete(r.proc.id);
     this.runtimes.delete(id);
-    fs.rmSync(this.dirOf(id), { recursive: true, force: true });
+    // Windows keeps a file for a moment after QEMU ended – try again, and say so if something still stays behind
+    const wipe = (p) => {
+      try { fs.rmSync(p, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 }); } catch (e) {
+        throw U.fail(500, 'Not everything of this VM could be deleted: {path} ({text}). Close programs that use these files and delete the VM again.', { path: p, text: e.code || e.message });
+      }
+    };
+    wipe(this.dirOf(id));
+    if (backups) wipe(this.backupDir(id));
     this.vms.delete(vm.id);
     this.changed(id, 'removed');
-    return { ok: true };
+    return { ok: true, backupsKept: this.listBackups(id).length };
   }
 
   /* ---------------- Backups ---------------- */
@@ -1051,7 +1220,7 @@ class VmManager {
             size += fs.statSync(out).size;
           }
         });
-        for (const extra of ['vars.fd', 'seed.iso']) { const f = path.join(this.dirOf(id), extra); if (fs.existsSync(f)) { fs.copyFileSync(f, path.join(dest, extra)); size += fs.statSync(f).size; } }
+        for (const extra of ['vars.fd', 'seed.iso', ...(vm.macos ? [vm.macos.opencore] : [])]) { const f = path.join(this.dirOf(id), extra); if (fs.existsSync(f)) { fs.copyFileSync(f, path.join(dest, extra)); size += fs.statSync(f).size; } }
         writeJson(path.join(dest, 'vm.json'), vm);
         writeJson(path.join(dest, 'backup.json'), { t: Date.now(), label: name, size, live: running, disks: vm.disks.map((k) => k.id) });
         this.changed(id, 'backup');
@@ -1071,7 +1240,7 @@ class VmManager {
     const node = `hwbk-${disk.id}-${Date.now().toString(36)}`;
     const jobId = `job-${node}`;
     // An encrypted target uses the key QEMU already holds (secret "hwkey0" from the start)
-    await q.exec('blockdev-add', { driver: 'qcow2', 'node-name': node, file: { driver: 'file', filename: out }, ...(disk.encrypted ? { encrypt: { format: 'luks', 'key-secret': 'hwkey0' } } : {}) });
+    await q.exec('blockdev-add', { driver: 'qcow2', 'node-name': node, file: { driver: 'file', filename: r.qemuPath(out) }, ...(disk.encrypted ? { encrypt: { format: 'luks', 'key-secret': 'hwkey0' } } : {}) });
     let frozen = false;
     try {
       const done = new Promise((resolve, reject) => {
@@ -1113,7 +1282,7 @@ class VmManager {
           fs.renameSync(tmp, path.join(this.dirOf(id), k.file));
         }
       });
-      for (const extra of ['vars.fd', 'seed.iso']) if (fs.existsSync(path.join(src, extra))) fs.copyFileSync(path.join(src, extra), path.join(this.dirOf(id), extra));
+      for (const extra of ['vars.fd', 'seed.iso', ...(saved.macos ? [saved.macos.opencore] : [])]) if (fs.existsSync(path.join(src, extra))) fs.copyFileSync(path.join(src, extra), path.join(this.dirOf(id), extra));
       const next = { ...saved, name: vm.name, snapshots: {}, currentSnapshot: null, linkedTo: null };
       delete next.resumeFrom;
       this.save(next);
@@ -1342,7 +1511,7 @@ class VmManager {
    * down), the disk is rewritten without unused blocks. Disks with snapshots, templates with clones and linked clones
    * are refused (rewriting would lose snapshots or break the chain).
    */
-  compactDisk(id, diskId) {
+  compactDisk(id, diskId, { compress = false } = {}) {
     const vm = this.get(id);
     this.requireStopped(id, 'compact a disk');
     const k = vm.disks.find((d) => d.id === diskId);
@@ -1355,7 +1524,8 @@ class VmManager {
       const tmp = `${f}.compact`;
       fs.rmSync(tmp, { force: true });
       try {
-        await this.withKey(vm, (key) => this.qhost.convert(f, tmp, { ...(k.encrypted ? { srcKey: key, destKey: key } : {}), onProgress: (p) => job.progress(p * 0.98) }));
+        // compress: qcow2 packs every block (zlib) – smaller, written blocks are stored plain again; not for encrypted disks
+        await this.withKey(vm, (key) => this.qhost.convert(f, tmp, { compress: !!compress && !k.encrypted, ...(k.encrypted ? { srcKey: key, destKey: key } : {}), onProgress: (p) => job.progress(p * 0.98) }));
         fs.renameSync(tmp, f);
       } finally { fs.rmSync(tmp, { force: true }); }
       const after = fs.statSync(f).size;

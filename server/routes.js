@@ -25,10 +25,13 @@ function routes(router, m) {
   // Hyper-V (#21): listing (quietly "not available" without the module), start/stop/checkpoint with admin rights
   router.get('/vms/hyperv', h((req) => m.hypervState({ fresh: req.query.fresh === '1' })));
   router.post('/vms/hyperv/:hid/:action', h((req) => m.hypervAction(req.params.hid, req.params.action, body(req))));
-  router.get('/vms/engines', h((req) => m.engines({ fresh: req.query.fresh === '1' })));
+  router.get('/vms/engines', h(async (req) => { await m.refreshReleases({ force: req.query.fresh === '1' }); return m.engines({ fresh: req.query.fresh === '1' }); }));
   router.post('/vms/engines/install-qemu', h(() => job(m.installQemu())));
-  router.get('/vms/catalog', h(() => ({ items: catalog.list(), cache: m.listImages() })));
+  router.get('/vms/catalog', h(async () => { await m.refreshReleases(); return { items: catalog.list(), cache: m.listImages() }; }));
   router.delete('/vms/images/:file', h((req) => { m.removeImage(req.params.file); return { cache: m.listImages() }; }));
+  // Disk space (storage.js): what takes how much, and what can go
+  router.get('/vms/storage', h(() => require('./storage').report(m)));
+  router.post('/vms/storage/cleanup', h((req) => require('./storage').cleanup(m, body(req))));
   router.get('/vms/config', h(() => m.config()));
   router.put('/vms/config', h((req) => m.setConfig(body(req))));
   router.post('/vms/plan', h((req) => { const vm = m.plan(body(req)); return { vm, memory: require('./spec').memoryCheck(m.runningMemoryMb(), vm.memoryMb, m.hostRes.memoryMb) }; }));
@@ -55,7 +58,7 @@ function routes(router, m) {
   // ---- One VM ----
   router.get('/vms/:id', h((req) => m.detail(req.params.id)));
   router.put('/vms/:id', h((req) => m.update(req.params.id, body(req))));
-  router.delete('/vms/:id', h((req) => m.remove(req.params.id)));
+  router.delete('/vms/:id', h((req) => m.remove(req.params.id, { backups: !!req.query && req.query.backups === '1' })));
   router.post('/vms/:id/start', h((req) => m.start(req.params.id, { once: body(req).once || null })));
   router.post('/vms/:id/stop', h((req) => m.stop(req.params.id, { force: !!body(req).force })));
   router.post('/vms/:id/poweroff', h((req) => m.stop(req.params.id, { force: true })));
@@ -68,6 +71,12 @@ function routes(router, m) {
   router.post('/vms/:id/encrypt', h((req) => job(m.encryptDisks(req.params.id))));
   router.get('/vms/:id/disk-key', h((req) => m.diskKey(req.params.id)));
   router.post('/vms/:id/unlock', h((req) => m.unlock(req.params.id, body(req))));
+  // macOS (macos.js): drop the installer disk once macOS is installed
+  // Load of the last minutes for a VM whose QEMU runs inside WSL (Hostwerk's own /stats is that of wsl.exe there)
+  router.get('/vms/:id/stats', h((req) => { const r = m.runtimes.get(m.get(req.params.id).id); if (r && r.viaWsl && r.isRunning()) r.wslStats(); return (r && r.wslHistory) || []; }));
+  router.get('/vms/:id/macos/progress', h((req) => m.macInstallProgress(req.params.id)));
+  router.get('/vms/:id/macos/helper', h((req) => m.macHelper(req.params.id)));
+  router.post('/vms/:id/macos/remove-installer', h((req) => m.removeMacInstaller(req.params.id)));
   for (const a of ['pause', 'resume', 'reset', 'combo', 'type']) router.post(`/vms/:id/${a}`, h((req) => m.control(req.params.id, a, body(req))));
   router.post('/vms/:id/input', h(async (req) => ({ n: await m.rt(U.checkId(req.params.id)).input(body(req).events) })));
   // Shared clipboard (simple screen and scripts): GET ?watch=1 → { helper, ready, text, seq, at } · POST { text }
@@ -88,7 +97,7 @@ function routes(router, m) {
   router.get('/vms/:id/agent', h(async (req) => { const r = m.rt(m.get(req.params.id).id); await r.pollAgent(); return r.agentInfo; }));
 
   router.post('/vms/:id/disks', h((req) => (body(req).file ? job(m.attachDisk(req.params.id, body(req))) : m.addDisk(req.params.id, body(req)))));
-  router.post('/vms/:id/disks/:disk/compact', h((req) => job(m.compactDisk(req.params.id, req.params.disk))));
+  router.post('/vms/:id/disks/:disk/compact', h((req) => job(m.compactDisk(req.params.id, req.params.disk, { compress: !!body(req).compress }))));
   router.post('/vms/:id/guest/trim', h((req) => m.guestTrim(req.params.id)));
   router.get('/vms/:id/guest/fs', h((req) => m.guestFs(req.params.id)));
   router.post('/vms/:id/guest/exec', h((req) => m.guestExec(req.params.id, body(req).command, { timeout: Math.min(600000, Math.max(1000, Number(body(req).timeoutMs) || 60000)) })));

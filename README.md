@@ -8,8 +8,9 @@ Virtual machines like VirtualBox – only simpler and faster: ready-made Linux V
 
 ## What it does
 
-- **Ready in a minute** – Debian, Ubuntu, AlmaLinux and Fedora cloud images with your user, password or SSH key, guest agent and the right disk size; checksum checked on every download
+- **Ready in a minute** – Debian, Ubuntu, AlmaLinux, Rocky, CentOS Stream, openSUSE, Arch and Fedora cloud images with your user, password or SSH key, guest agent and the right disk size; checksum checked on every download
 - **Install from ISO** – Windows (UEFI, SATA, e1000e), Linux, BSD and everything else; Alpine, Debian and Ubuntu installers downloadable in one click
+- **macOS** – 15 versions from Tahoe 26 down to Lion 10.7 (only Sequoia installed here) as a guest on a PC with Windows 11 or Linux: Apple's own installer, fetched from Apple's servers without an account and checked against Apple's signature; on Windows through QEMU with KVM in Hostwerk's own small WSL distribution, set up with the first macOS VM
 - **Screen inside Hostwerk** – mouse and keyboard (every key goes to the VM, in full screen also Alt+Tab and the Windows key; Right Ctrl gives the keyboard back), a shortcuts menu for Ctrl+Alt+Del and other keys this PC keeps, a shared clipboard both ways (Ctrl+C / Ctrl+V), screenshot, full screen; or a separate window on this PC; plus the serial console
 - **Snapshots even while running** – disk snapshots of running VMs (with a frozen file system through the guest agent), with RAM where the accelerator allows it
 - **Templates and linked clones** – turn a VM into a template and create new VMs from it in seconds
@@ -20,6 +21,8 @@ Virtual machines like VirtualBox – only simpler and faster: ready-made Linux V
 - **Overview** – search, filter and order for many VMs, the load of running VMs on their cards, CPU and memory of the last minutes, rename, notes on snapshots
 - **Network** – SSH forwarding set up automatically, more port forwards added live while the VM runs, IP addresses through the guest agent
 - **Hostwerk all the way** – overview, search, start/stop, scheduled tasks, backups in the backup centre, autostart, crash restart, CPU/RAM graphs
+- **Disk space** – what every VM, its backups and snapshots take; backups of deleted VMs, unused downloads and leftovers go after a question; “Compact …” can compress a disk; deleting a VM asks whether its backups go too
+- **Stays current** – at most once a day the release lists of Debian (deb.debian.org), Ubuntu (changelogs.ubuntu.com), AlmaLinux, Rocky, CentOS, openSUSE, Linux Mint, FreeBSD (their download servers) and OSX-KVM (raw.githubusercontent.com) are read, so new releases appear without an update
 - **VirtualBox at a glance** – start, stop, snapshots and screenshot of existing VirtualBox VMs
 
 ## Install
@@ -39,6 +42,7 @@ node --test tests/*.test.js          # tests
 node build-native.js .               # build the interface (sdk/build-native.js from hostwerk-public)
 node check.js . --strict             # same check as the catalogue (sdk/check.js)
 node tests/live/real-life.js <folder> # real-life test: real Hostwerk, QEMU, downloads, SSH, VirtualBox (~400 MB)
+node tests/live/macos.js <folder>     # macOS guest: engine, Apple's recovery image, start into the recovery (~3 GB)
 ```
 
 The real-life test starts a Hostwerk test instance with this extension and drives everything through its API: a Debian
@@ -52,6 +56,20 @@ VirtualBox VMs on the PC are never changed – the test only checks that deletin
 file-system freeze; with KVM/HVF/TCG snapshots can include the memory. A restart from inside the guest would hang under
 WHPX, so every VM there runs with `-no-reboot` and Hostwerk starts QEMU again by itself (the VM shows “Starting” for a
 moment, then “Running”).
+
+**macOS guests.** They need KVM: QEMU's own on Linux, and on Windows a QEMU inside WSL2 – WHPX hands the guest the
+real CPU maker, and Apple's kernel then stops right after the boot loader (tried on a Ryzen 7800X3D with QEMU 11.1).
+Hostwerk keeps its own WSL distribution `hostwerk-vms` (Alpine with QEMU, in `<Hostwerk>/vms/.wsl`) and touches no
+other one. The VM folder stays on Windows (QEMU reaches it under `/mnt/<drive>/…`), its sockets are reached on
+127.0.0.1 as always, and Hostwerk's process is `wsl.exe` – so the CPU and memory shown are not QEMU's, and a
+forwarding “into the home network” ends at WSL. WSL has its own memory limit (half of the PC's by default): raise
+`memory=` under `[wsl2]` in `.wslconfig` for bigger VMs. A macOS VM boots OpenCore (the image of the OSX-KVM project,
+a fixed commit with a fixed checksum) from a small first disk; Apple's recovery image is one more disk until you
+remove it. Signing in with an Apple Account can fail (App Store, iCloud – Apple checks the Mac's serial number) and no graphics acceleration (no Metal). No guest agent, internal networks, network bridge, encrypted disks or sound for macOS VMs; a Mac as the
+host is not supported. macOS does not answer the power button of a VM: “Shut down” asks a small launchd service in
+macOS instead (the VM page shows the line that installs it; `GET /api/vms/<id>/macos/helper`), reached through a
+forwarded port on 127.0.0.1. Only Sequoia was installed and run in the tests. Apple's licence allows macOS in a VM on Apple
+hardware only, and macOS 26 is the last version for Intel/AMD PCs.
 
 **Scripts and other tools.** QMP, the guest agent and the serial console are QEMU sockets on 127.0.0.1 that take one
 client at a time – Hostwerk holds them while a VM runs, so a second program gets “connection refused” or a timeout

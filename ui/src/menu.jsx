@@ -1,5 +1,5 @@
 import { Monitor, Pause, Play, Camera, Cpu, Power, Import, Square, Copy, Layers, Box, Upload, PenLine } from 'lucide-react';
-import { post, del, waitJob } from '@hostwerk/api';
+import { get, post, del, waitJob, fmtBytes } from '@hostwerk/api';
 import { confirmDialog, promptDialog, toast } from '@hostwerk/ui';
 import { serviceMenu, contextMenu } from '@hostwerk/kit';
 import { t } from '@hostwerk/i18n';
@@ -16,8 +16,17 @@ export { renameVm, exportVm };
 
 /** Delete a VM after typing its name (same question as on its page). */
 export async function removeVm(vm, after) {
-  if (!(await confirmDialog({ title: t('Delete “{name}”?', { name: vm.name }), text: t('The VM folder with all disks and snapshots is deleted. Backups stay.'), confirm: t('Delete'), danger: true, typeToConfirm: vm.name }))) return false;
-  const ok = await run(() => del(`/vms/${vm.id}`), 'Deleted');
+  // With backups the question offers to delete them too (unticked) – without a tick they stay, as before
+  const backups = await get(`/vms/${vm.id}/backups`).then((l) => (Array.isArray(l) ? l : [])).catch(() => []);
+  const size = backups.reduce((a, b) => a + (b.size || 0), 0);
+  const answer = await confirmDialog({
+    title: t('Delete “{name}”?', { name: vm.name }),
+    text: backups.length ? t('The VM folder with all disks and snapshots is deleted. Its backups stay unless you tick the box.') : t('The VM folder with all disks and snapshots is deleted. This VM has no backups – nothing of it stays.'),
+    confirm: t('Delete'), danger: true, typeToConfirm: vm.name,
+    checkbox: backups.length ? { label: t('Also delete the backups ({n}, {size})', { n: backups.length, size: fmtBytes(size) }), checked: false } : null,
+  });
+  if (!(backups.length ? answer && answer.ok : answer)) return false;
+  const ok = await run(() => del(`/vms/${vm.id}${backups.length && answer.checked ? '?backups=1' : ''}`), 'Deleted');
   if (ok && after) after();
   return !!ok;
 }

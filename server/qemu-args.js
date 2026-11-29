@@ -12,6 +12,9 @@
  *    Screen "window": QEMU's own window on this PC (sdl on Windows, gtk on Linux, cocoa on macOS).
  *  - Disks with explicit ids (disk0 …) so live snapshots (blockdev-snapshot-internal-sync) can name them.
  *  - Two CD drives on SATA: cd0 (installer ISO, can be changed while running) and seed (cloud-init data).
+ *  - macOS guests (macos.js): the OpenCore boot disk in front of the others, Apple's SMC, an Intel CPU model, USB
+ *    keyboard, VMware graphics; Apple's recovery image as one more SATA disk until macOS is installed. Needs KVM.
+ *  - `mapPath`: QEMU runs somewhere else than Hostwerk (WSL, wsl.js) – every file path is translated for it.
  */
 const path = require('path');
 const { qesc } = require('./util');
@@ -33,6 +36,7 @@ function hostVendor() {
  */
 function cpuFor(accel, vm, vendor = hostVendor()) {
   const first = firstAccel(accel);
+  if (vm && vm.osType === 'macos') return require('./macos').cpuFor(vm.macos && vm.macos.version);
   if (first === 'kvm' || first === 'hvf') return 'host';
   if (first === 'whpx' && vm && vm.osType === 'windows') return vendor === 'amd' ? 'EPYC-Rome' : vendor === 'intel' ? 'Skylake-Client' : 'max';
   return 'max';
@@ -70,11 +74,14 @@ function glMode(vm) {
 
 function buildArgs(vm, opts) {
   if (vm && vm.arch === 'aarch64') return buildArmArgs(vm, opts);
-  const { dir, accel = ['tcg'], firmware = null, ports = {}, platform = process.platform, lanAllowed = false, loadvm = null, nets = [], keyFile = null } = opts || {};
+  const { dir, accel = ['tcg'], firmware = null, ports = {}, platform = process.platform, lanAllowed = false, loadvm = null, nets = [], keyFile = null, mapPath = null } = opts || {};
   if (!dir) throw new Error('buildArgs: dir is required');
   const a = [];
   const add = (...x) => a.push(...x);
-  const file = (f) => qesc(path.isAbsolute(f) ? f : path.join(dir, f));
+  const mp = (p) => (mapPath ? mapPath(p) : p); // the path as QEMU sees it
+  const file = (f) => qesc(mp(path.isAbsolute(f) ? f : path.join(dir, f)));
+  const mac = vm.osType === 'macos';
+  if (mac && firstAccel(accel) !== 'kvm') throw Object.assign(new Error('macOS guests need QEMU with KVM.'), { status: 409 });
 
   add('-name', `guest=${qesc(vm.name)}`);
   add('-machine', `q35${vm.osType === 'windows' ? ',hpet=off' : ''}`);
@@ -83,11 +90,13 @@ function buildArgs(vm, opts) {
   for (const ac of accel) add('-accel', vm.osType === 'windows' ? ac.replace(/,kernel-irqchip=off\b/, '') : ac);
   add('-cpu', cpuFor(accel, vm, opts.hostVendor));
   if (rebootByRestart(vm, accel)) add('-no-reboot');
-  add('-smp', String(vm.cpus));
+  // macOS wants its cores in one socket, without hyper-threads
+  add('-smp', mac ? `${vm.cpus},sockets=1,cores=${vm.cpus},threads=1` : String(vm.cpus));
   add('-m', String(vm.memoryMb));
   add('-nodefaults', '-no-user-config');
   if (vm.osType === 'windows') add('-rtc', 'base=localtime,driftfix=slew');
   else add('-rtc', 'base=utc');
+  if (mac) add('-device', `isa-applesmc,osk=${require('./macos').OSK}`, '-smbios', 'type=2');
 
   // Firmware: UEFI with its own variable store per VM (vars.fd in the VM folder)
   if (vm.firmware === 'uefi') {
@@ -97,14 +106,22 @@ function buildArgs(vm, opts) {
   }
 
   // Disks and CD drives – boot order through bootindex
-  const cdFirst = vm.boot === 'cdrom' && !!vm.cdrom;
+  const cdFirst = !mac && vm.boot === 'cdrom' && !!vm.cdrom;
   let boot = cdFirst ? 1 : 0;
   let sata = 0;
+  // macOS: OpenCore starts first and offers the installer and the installed system
+  if (mac) {
+    if (vm.firmware !== 'uefi') throw Object.assign(new Error('macOS guests need UEFI.'), { status: 400 });
+    if (!vm.macos || !vm.macos.opencore) throw Object.assign(new Error('The boot disk (OpenCore) of this macOS VM is missing.'), { status: 409 });
+    add('-drive', `if=none,id=opencore,file=${file(vm.macos.opencore)},format=qcow2,cache=writeback`);
+    // own names in macOS' Disk Utility – the disk to erase for the installation is the only "QEMU HARDDISK" then
+    add('-device', `ide-hd,drive=opencore,bus=ide.${sata++},bootindex=${boot++},model=Hostwerk Boot`);
+  }
   // Encrypted disks (#15): the key comes from a file QEMU reads once at the start (deleted right after) – never on the
   // command line, which other programs on this PC could read
   const enc = (vm.disks || []).some((k) => k.encrypted);
   if (enc && !keyFile) throw Object.assign(new Error('The key of the encrypted disk is missing.'), { status: 409 });
-  if (enc) add('-object', `secret,id=hwkey0,file=${qesc(keyFile)}`);
+  if (enc) add('-object', `secret,id=hwkey0,file=${qesc(mp(keyFile))}`);
   for (const k of vm.disks || []) {
     const crypt = k.encrypted ? ',encrypt.format=luks,encrypt.key-secret=hwkey0' : '';
     add('-drive', `if=none,id=${k.id},file=${file(k.file)},format=${k.format || 'qcow2'}${crypt},cache=writeback,discard=unmap,detect-zeroes=unmap${throttle(vm.limits)}`);
@@ -113,9 +130,14 @@ function buildArgs(vm, opts) {
     else if (k.bus === 'nvme') add('-device', `nvme,drive=${k.id},serial=hw-${k.id},${bi}`);
     else add('-device', `virtio-blk-pci,drive=${k.id},${bi}`);
   }
-  if (sata > SATA_PORTS - (vm.drivers ? 3 : 2)) throw Object.assign(new Error('Too many SATA disks.'), { status: 400 });
+  // Apple's recovery image (the installer) – a plain disk, as on a Mac's recovery partition
+  if (mac && vm.macos.recovery) {
+    add('-drive', `if=none,id=recovery,file=${file(vm.macos.recovery)},format=qcow2,cache=writeback`);
+    add('-device', `ide-hd,drive=recovery,bus=ide.${sata++},model=macOS Installer`);
+  }
+  if (sata > SATA_PORTS - (mac ? 1 : vm.drivers ? 3 : 2)) throw Object.assign(new Error('Too many SATA disks.'), { status: 400 });
   // cd0 exists even without an ISO – then a medium can be inserted later (blockdev-change-medium)
-  add('-drive', `if=none,id=cd0,media=cdrom,readonly=on${vm.cdrom ? `,file=${qesc(vm.cdrom)}` : ''}`);
+  add('-drive', `if=none,id=cd0,media=cdrom,readonly=on${vm.cdrom ? `,file=${qesc(mp(vm.cdrom))}` : ''}`);
   add('-device', `ide-cd,id=cdrom0,drive=cd0,bus=ide.${sata++}${cdFirst ? ',bootindex=0' : vm.cdrom ? `,bootindex=${boot++}` : ''}`);
   if (vm.seed) {
     // cloud-init seed: Linux cloud kernels (Debian "cloud", Ubuntu "kvm") often lack AHCI/SATA-CD drivers but always have
@@ -130,19 +152,22 @@ function buildArgs(vm, opts) {
   }
   // Windows: virtio-win drivers and guest agent as a further CD (Setup loads storage/network drivers from it)
   if (vm.drivers) {
-    add('-drive', `if=none,id=drivers,media=cdrom,readonly=on,file=${qesc(vm.drivers)}`);
+    add('-drive', `if=none,id=drivers,media=cdrom,readonly=on,file=${qesc(mp(vm.drivers))}`);
     add('-device', `ide-cd,id=driverscd,drive=drivers,bus=ide.${sata++}`);
   }
 
   // Network: user mode (NAT, no admin rights) with port forwarding – or a bridge through a TAP adapter (#14)
-  const model = { virtio: 'virtio-net-pci', e1000e: 'e1000e', rtl8139: 'rtl8139' }[vm.net && vm.net.model] || 'virtio-net-pci';
+  // vmxnet3 and e1000: only older macOS versions get them (macos.js nicFor)
+  const model = { virtio: 'virtio-net-pci', e1000e: 'e1000e', rtl8139: 'rtl8139', vmxnet3: 'vmxnet3', e1000: 'e1000-82545em' }[vm.net && vm.net.model] || 'virtio-net-pci';
   if (vm.net && vm.net.mode === 'bridge') {
     if (!vm.net.tap) throw Object.assign(new Error('Network bridge without a TAP adapter.'), { status: 400 });
     add('-netdev', `tap,id=n0,ifname=${qesc(vm.net.tap)}`);
     add('-device', `${model},netdev=n0,mac=${vm.net.mac}`);
   } else if (vm.net && vm.net.mode !== 'none') {
     const fw = (vm.net.forwards || []).map((f) => `,hostfwd=${f.proto}:${f.bind === 'lan' && lanAllowed ? '0.0.0.0' : '127.0.0.1'}:${f.host}-:${f.guest}`).join('');
-    add('-netdev', `user,id=n0${fw}`);
+    // macOS: Hostwerk's way to the shutdown service in the guest (server/macos.js)
+    const helper = vm.osType === 'macos' && ports.mac ? `,hostfwd=tcp:127.0.0.1:${ports.mac}-:${require('./macos').HELPER_PORT}` : '';
+    add('-netdev', `user,id=n0${fw}${helper}`);
     add('-device', `${model},netdev=n0,mac=${vm.net.mac}`);
   }
   // Internal networks (#7): one more NIC per network, frames as UDP datagrams to Hostwerk's switch on 127.0.0.1
@@ -169,13 +194,14 @@ function buildArgs(vm, opts) {
   if (gl) disp[1] = `${disp[1]},gl=on`;
   add(...disp);
   // Sound (#19): plays on this PC's speakers – independent of where the screen is shown
-  if (vm.sound) {
+  if (vm.sound && !mac) { // macOS has no driver for QEMU's sound cards
     const drv = platform === 'win32' ? 'dsound' : platform === 'darwin' ? 'coreaudio' : 'pa';
     add('-audiodev', `${drv},id=snd0`, '-device', 'ich9-intel-hda', '-device', 'hda-output,audiodev=snd0');
   }
   add('-device', 'qemu-xhci,id=xhci', '-device', 'usb-tablet,id=tablet0,bus=xhci.0'); // mouse events go to "tablet0" by id
+  if (mac) add('-device', 'usb-kbd,id=kbd0,bus=xhci.0'); // macOS has no driver for the PS/2 keyboard of the PC
   add('-device', 'virtio-rng-pci');
-  if (ports.qga) {
+  if (ports.qga && !mac) { // no guest agent and no spice-vdagent for macOS
     add('-chardev', `socket,id=qga0,host=127.0.0.1,port=${ports.qga},server=on,wait=off`);
     add('-device', 'virtio-serial-pci,id=vser0', '-device', 'virtserialport,bus=vser0.0,chardev=qga0,name=org.qemu.guest_agent.0');
     // Clipboard (#6): QEMU's built-in vdagent talks to spice-vdagent in the guest; QEMU's VNC (noVNC) carries the text.

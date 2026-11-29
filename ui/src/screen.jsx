@@ -25,7 +25,9 @@ export function Screen({ vm, vbox = false, active = true }) {
   const [fps, setFps] = useState('normal');
   const [err, setErr] = useState(null);
   const [isFull, setIsFull] = useState(false);
-  const [clipOn, setClipOn] = useClipboardPref();
+  const mac = !vbox && !!(vm && vm.osType === 'macos'); // no clipboard helper for macOS – “Paste” types the text
+  const [clipPref, setClipOn] = useClipboardPref();
+  const clipOn = clipPref && !mac;
   const hintId = useId();
   const queue = useRef([]);
   const pressed = useRef(new Set());
@@ -133,7 +135,7 @@ export function Screen({ vm, vbox = false, active = true }) {
     try { await post(`${base}/type`, { text }); } catch (e) { toast.error(e.message); }
   };
   const combo = async (c) => { try { await post(vbox ? `${base}/ctrl-alt-del` : `${base}/combo`, { combo: c }); } catch (e) { toast.error(e.message); } if (captured && canvas.current) canvas.current.focus(); };
-  const paste = async () => { if (await clipboard.push({ loud: true })) toast.success(t('Clipboard sent to the VM – paste it there with Ctrl+V')); };
+  const paste = async () => { if (mac) { await typeClipboard(base); return; } if (await clipboard.push({ loud: true })) toast.success(t('Clipboard sent to the VM – paste it there with Ctrl+V')); };
   const shot = () => { const c = canvas.current; if (!c) return; const a = document.createElement('a'); a.href = c.toDataURL('image/png'); a.download = `${vm.name || 'vm'}-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')}.png`; a.click(); };
   const full = () => {
     if (document.fullscreenElement) { document.exitFullscreen().catch(() => {}); return; }
@@ -153,7 +155,7 @@ export function Screen({ vm, vbox = false, active = true }) {
         {vbox && <span className="badge">VirtualBox · {t('screenshot every few seconds')}</span>}
         <div className="grow" />
         <div className="row-tight">
-          {!vbox && <ClipboardSwitch on={clipOn} onChange={setClipOn} info={clipInfo} simple={!agentWay} />}
+          {!vbox && !mac && <ClipboardSwitch on={clipOn} onChange={setClipOn} info={clipInfo} simple={!agentWay} />}
           <ComboMenu onCombo={combo} only={vbox ? ['ctrl-alt-del'] : null} onTypeClipboard={() => typeClipboard(base)} onTypeText={typeText} />
           {!vbox && <Btn className="btn ghost xs" icon={ClipboardPaste} onClick={paste} title="Send this PC's clipboard to the VM">Paste</Btn>}
           {vbox && <Btn className="btn ghost xs" icon={Type} onClick={typeText}>Type text …</Btn>}

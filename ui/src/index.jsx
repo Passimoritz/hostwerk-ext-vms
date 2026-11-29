@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Monitor, Plus, Cpu, Settings2, Layers, Play, Square, Power, Pause, RotateCw, Camera, Trash2, Download, Zap, HardDrive, History, Import, Network, Server, ExternalLink, AlertTriangle, Search } from 'lucide-react';
+import { Monitor, Plus, Cpu, Settings2, Layers, Play, Square, Power, Pause, RotateCw, Camera, Trash2, Download, Zap, HardDrive, History, Import, Network, Server, ExternalLink, AlertTriangle, Search, Globe } from 'lucide-react';
 import { post, del, put, useApi, waitJob, fmtBytes, fmtDate, openExternal } from '@hostwerk/api';
 import { Btn, Empty, Loading, Callout, StatusPill, Tabs, Seg, Switch, SettingRow, TileEmpty, confirmDialog, promptDialog, toast, InfoTip } from '@hostwerk/ui';
 import { AddTile } from '@hostwerk/kit';
@@ -10,6 +10,7 @@ import { Screen } from './screen';
 import { BASE, STATE, stateOf, isOn, OsIcon, VmLogo, ipOf, mem, go, run, Crumbs, nameKey, dupNames, since } from './common';
 import { DialogOutlet } from './dialogs';
 import { vmMenu, vboxMenu } from './menu';
+import { StorageCard } from './storage';
 import './style.css';
 
 /*
@@ -413,6 +414,7 @@ function SettingsTab({ engines, reload }) {
         </div>
       </div>
       <div className="stack">
+        <StorageCard />
         <NetworksCard />
         <div className="card"><div className="card-head"><Download size={16} aria-hidden="true" /><h3>{t('Downloaded images')}</h3><span className="grow" /></div>
           {!(cat && cat.cache && cat.cache.length) ? <TileEmpty icon={HardDrive} text="None – images are downloaded when a VM needs them and kept for the next one." /> : (
@@ -430,14 +432,28 @@ function SettingsTab({ engines, reload }) {
 /** Internal networks of this PC (#7): VMs in the same network reach each other directly; nothing leaves the PC. */
 function NetworksCard() {
   const { data, reload } = useApi('/vms/networks', [], { live: false });
+  const { data: vmData } = useApi('/vms', [], { live: false });
   const list = (data && data.networks) || [];
   const add = async () => { const name = await promptDialog({ title: t('New internal network'), text: t('VMs in the same internal network reach each other directly – nothing leaves this PC.'), label: t('Name'), value: '', confirm: t('Create') }); if (name && await run(() => post('/vms/networks', { name }), 'Created')) reload(); };
   const rename = async (n) => { const name = await promptDialog({ title: t('Rename network'), label: t('Name'), value: n.name, confirm: t('Save') }); if (name && await run(() => put(`/vms/networks/${n.id}`, { name }))) reload(); };
   const remove = async (n) => { if (await confirmDialog({ title: t('Delete network “{name}”?', { name: n.name }), confirm: t('Delete'), danger: true })) { if (await run(() => del(`/vms/networks/${n.id}`))) reload(); } };
+  // The network every VM has without setting anything up: QEMU's own small router (NAT) per VM
+  const nat = ((vmData && vmData.vms) || []).filter((v) => !v.template && (!v.net || !v.net.mode || v.net.mode === 'user'));
+  const natOn = nat.filter((v) => isOn(v)).length;
   return (
     <div className="card">
-      <div className="card-head"><Network size={16} aria-hidden="true" /><h3>{t('Internal networks')}</h3><span className="grow" /><Btn className="sm" icon={Plus} onClick={add}>New …</Btn></div>
-      {!list.length ? <TileEmpty icon={Network} text="None yet – an internal network connects VMs of this PC with each other (e.g. web server and database)." /> : (
+      <div className="card-head"><Network size={16} aria-hidden="true" /><h3>{t('Networks')}</h3><span className="grow" /><Btn className="sm" icon={Plus} onClick={add}>New …</Btn></div>
+      <div className="list-rows">
+        <div className="list-row-item">
+          <Globe size={16} aria-hidden="true" />
+          <div className="grow">
+            <div className="list-row-title">{t('Standard network (NAT)')} <span className="badge mono">10.0.2.0/24</span><span className="badge">{t('built in')}</span>{natOn > 0 && <span className="badge ok">{t('{n} running', { n: natOn })}</span>}</div>
+            <div className="list-row-sub small muted">{t('Internet for every VM without setting anything up: each VM sits behind its own small router. In the VM: address 10.0.2.15, router and this PC 10.0.2.2, DNS 10.0.2.3. Reachable from this PC through port forwarding.')}</div>
+            <div className="list-row-sub small muted">{nat.length ? nat.map((x) => x.name).join(', ') : t('no VMs yet')}</div>
+          </div>
+        </div>
+      </div>
+      {!list.length ? <TileEmpty icon={Network} text="No internal network yet – it connects VMs of this PC with each other (e.g. web server and database)." /> : (
         <div className="list-rows">{list.map((n) => (
           <div key={n.id} className="list-row-item">
             <Network size={16} aria-hidden="true" />
