@@ -70,7 +70,7 @@ test('args: internal networks as dgram NICs to the switch, bridge through TAP, e
   assert.throws(() => buildArgs(base, { dir: '/v', ports: { qmp: 1 } }), /key of the encrypted disk is missing/);
   const a = buildArgs(base, { dir: '/v', ports: { qmp: 1 }, keyFile: 'C:\\v,1\\.hwkey-abc', nets: [{ local: 47001, remote: 47002, mac: base.nets[0].mac }] });
   const val = (flag) => a.filter((_, i) => a[i - 1] === flag);
-  assert.deepEqual(val('-object'), ['secret,id=hwkey0,file=C:\\v,,1\\.hwkey-abc']);
+  assert.deepEqual(val('-object'), ['secret,id=hwkey0,file=C:\\v,,1\\.hwkey-abc', 'iothread,id=hwio']);
   const drives = val('-drive');
   assert.match(drives[0], /id=disk0,.*format=qcow2,encrypt\.format=luks,encrypt\.key-secret=hwkey0,/);
   assert.doesNotMatch(drives[1], /encrypt/);

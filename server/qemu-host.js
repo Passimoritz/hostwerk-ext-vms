@@ -206,6 +206,8 @@ class QemuHost {
     if (!flag) throw new Error('snapshot: unknown action');
     await this.imgRun(key ? ['snapshot', ...keyObject(key, 'hwkey'), '--image-opts', flag, name, imageOpts(file, 'hwkey')] : ['snapshot', flag, name, file], { timeout: 600000 });
   }
+  /** Writes a layer into the disk below it. */
+  async commit(file) { await this.imgRun(['commit', '-f', 'qcow2', file]); }
   async rebase(file, backing) { await this.imgRun(['rebase', '-f', 'qcow2', '-b', backing || '', '-F', 'qcow2', file]); }
 }
 

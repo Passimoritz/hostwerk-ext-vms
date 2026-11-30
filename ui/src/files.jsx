@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ArrowUp, Download, File, Folder, FolderOpen, FolderPlus, HardDrive, Link2, RefreshCw, Trash2, Upload } from 'lucide-react';
+import { ArrowUp, Copy, Keyboard, Download, File, Folder, FolderOpen, FolderPlus, HardDrive, Link2, RefreshCw, Trash2, Upload } from 'lucide-react';
 import { get, post, fmtBytes, fmtDate, apiUrl } from '@hostwerk/api';
 import { Btn, Callout, Empty, Loading, confirmDialog, promptDialog, toast } from '@hostwerk/ui';
 import { t } from '@hostwerk/i18n';
-import { run } from './common';
+import { run, copy } from './common';
 
 /*
  * The files of a running VM – through the guest agent, no network share and no SSH needed: walk through the folders,
@@ -13,9 +13,33 @@ const ICON = { dir: Folder, file: File, link: Link2 };
 /** The path of an entry: at the top of a Windows VM the entries are the drives themselves ("C:\"). */
 const join = (dir, name, sep) => (!dir ? name : `${dir}${dir.endsWith(sep) ? '' : sep}${name}`);
 
+/** macOS: the files go over SSH – this card says what is missing until the connection works. */
+function MacSetup({ vm, setup, onSetup }) {
+  const [user, setUser] = useState(setup.user || '');
+  const send = async (body) => { const r = await run(() => post(`/vms/${vm.id}/macos/files`, body)); if (r) onSetup(r); };
+  const type = () => run(() => post(`/vms/${vm.id}/type`, { text: `${setup.command}\n` }), 'Typed');
+  return (
+    <div className="card"><div className="card-head"><FolderOpen size={16} aria-hidden="true" /><h3>{t('Connect to the files of macOS')}</h3></div>
+      <div className="card-body stack">
+        <div className="small">{t('macOS has no guest agent – the files go over SSH, with a key Hostwerk made for this PC. No password is asked for or stored. 1. In macOS switch on “Remote Login” (System Settings → General → Sharing). 2. Run this line in the Terminal of macOS. 3. Enter the short name of your Mac user.')}</div>
+        <code className="mono vm-code vm-code-wrap">{setup.command}</code>
+        <div className="row-tight"><Btn className="xs" icon={Copy} onClick={() => copy(setup.command)}>Copy</Btn><Btn className="xs" icon={Keyboard} onClick={type}>Type into the VM …</Btn></div>
+        <form className="row" onSubmit={(e) => { e.preventDefault(); send({ user }); }}>
+          <input className="input mono grow" value={user} onChange={(e) => setUser(e.target.value)} placeholder="name" aria-label={t('Mac user name')} />
+          <Btn className="btn primary" type="submit" disabled={!user.trim()}>Connect</Btn>
+        </form>
+        {setup.error && setup.code !== 'MAC_USER' && <Callout kind="warn" dismissible={false}>{setup.error} {setup.code === 'MAC_HOSTKEY' && <Btn className="xs" onClick={() => send({ forget: true })}>Forget identity</Btn>}</Callout>}
+      </div>
+    </div>
+  );
+}
+
 export function GuestFiles({ vm, on }) {
   const agent = vm.status && vm.status.agent;
-  const ready = on && !!(agent && agent.ok);
+  const mac = vm.osType === 'macos';
+  const [setup, setSetup] = useState(null);
+  useEffect(() => { setSetup(null); if (mac && on) get(`/vms/${vm.id}/macos/files`).then(setSetup).catch((e) => setSetup({ error: e.message, command: '', user: '' })); }, [vm.id, mac, on]);
+  const ready = on && (mac ? !!(setup && setup.ready) : !!(agent && agent.ok));
   const [data, setData] = useState(null);
   const [error, setError] = useState(null);
   const [input, setInput] = useState('');
@@ -39,6 +63,7 @@ export function GuestFiles({ vm, on }) {
 
   // the sub-tab must not stay blank: say why there is nothing to see yet
   if (!on) return <div className="card"><Empty icon={FolderOpen} title="The VM is off" text="The files inside the VM are reached through the guest agent while the VM runs." /></div>;
+  if (mac && !ready) return setup ? <MacSetup vm={vm} setup={setup} onSetup={setSetup} /> : <div className="card"><Loading inline /></div>;
   if (!ready) return <div className="card"><Empty icon={FolderOpen} title="Waiting for the guest agent …" text="The files of the VM need the guest agent (qemu-guest-agent). Ready-made Linux VMs bring it along; on Windows install it from the virtio-win ISO." /></div>;
 
   const dir = data ? data.path : '';

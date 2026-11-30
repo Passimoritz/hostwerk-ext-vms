@@ -1,3 +1,4 @@
+import { useEffect, useRef, useState } from 'react';
 import { Monitor, Server, AppWindow, Box, Layers } from 'lucide-react';
 import { SvcImage } from '@hostwerk/kit';
 import { fmtBytes } from '@hostwerk/api';
@@ -95,6 +96,37 @@ export function copy(text) {
 }
 
 /** Runs an API call; errors become a toast. → result, or false on error. */
+/**
+ * Settings save themselves: a moment after the last change `save()` runs (→ true when stored). A change that is still
+ * waiting is stored when the form goes away (other tab, other VM). → 'idle' | 'pending' | 'saving' | 'saved' | 'error' |
+ * 'invalid' for the small note next to the title (SaveNote).
+ */
+export function useAutoSave(value, { dirty, valid = true, save, delay = 800 }) {
+  const [state, setState] = useState('idle');
+  const saveRef = useRef(save); saveRef.current = save;
+  const timer = useRef(null);
+  // first, so its clean-up runs before the one below forgets the timer
+  useEffect(() => {
+    const flush = () => { if (timer.current) { clearTimeout(timer.current); timer.current = null; saveRef.current(); } };
+    window.addEventListener('pagehide', flush); // the page is closed or loaded again while a change still waits
+    return () => { window.removeEventListener('pagehide', flush); flush(); };
+  }, []);
+  const key = JSON.stringify(value);
+  useEffect(() => {
+    if (!dirty) return undefined;
+    if (!valid) { setState('invalid'); return undefined; }
+    setState('pending');
+    timer.current = setTimeout(async () => { timer.current = null; setState('saving'); setState((await saveRef.current()) ? 'saved' : 'error'); }, delay);
+    return () => { clearTimeout(timer.current); timer.current = null; };
+  }, [key, dirty, valid]); // eslint-disable-line react-hooks/exhaustive-deps
+  return state;
+}
+/** What happened to the last change – in place of a Save button. */
+export function SaveNote({ state, invalid }) {
+  const text = state === 'pending' || state === 'saving' ? t('Saving …') : state === 'saved' ? t('Saved') : state === 'error' ? t('Not saved') : state === 'invalid' ? invalid || t('Not saved') : '';
+  return text ? <span className={`small ${state === 'error' || state === 'invalid' ? 'vm-save-err' : 'muted'}`} role="status">{text}</span> : null;
+}
+
 export async function run(fn, ok) {
   try { const r = await fn(); if (ok) toast.success(t(ok)); return r ?? true; } catch (e) { toast.error(e.message); return false; }
 }

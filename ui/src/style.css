@@ -43,6 +43,9 @@
 
 .vm-sources { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: var(--sp-3); }
 .vm-source { text-align: left; align-items: stretch; }
+.vm-source-group { margin-bottom: 6px; font-weight: 600; }
+.vm-sources.new { grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); }
+.vm-sources.import .vm-source, .vm-sources.more .vm-source { padding-top: var(--sp-2); padding-bottom: var(--sp-2); }
 .vm-source-top { gap: 10px; align-items: center; }
 .vm-source:focus-visible { outline: 2px solid var(--accent-ring); outline-offset: 2px; }
 .vm-source-title { font-weight: 600; }
@@ -101,3 +104,11 @@
 .vm-card-error { display: flex; align-items: center; gap: var(--sp-1); min-width: 0; color: var(--err-text, var(--err)); margin-top: var(--sp-2); }
 .vm-card-error svg { flex: none; }
 .vm-card-dupe { margin-top: var(--sp-1); }
+
+/* automatic saving: the note in place of a Save button, when a change could not be stored */
+.vm-save-err { color: var(--err); }
+
+/* macOS installation: progress measured by Hostwerk */
+.vm-macprog { display: grid; gap: 6px; }
+.vm-bar { height: 8px; border-radius: var(--r-pill); background: var(--line); overflow: hidden; }
+.vm-bar > span { display: block; height: 100%; background: var(--accent); border-radius: var(--r-pill); transition: width .6s ease; }

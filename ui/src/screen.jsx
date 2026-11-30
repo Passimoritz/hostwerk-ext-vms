@@ -3,7 +3,7 @@ import { Maximize2, Minimize2, Camera, MousePointer2, Type, ClipboardPaste } fro
 import { apiUrl, post } from '@hostwerk/api';
 import { Btn, Seg, promptDialog, toast } from '@hostwerk/ui';
 import { t } from '@hostwerk/i18n';
-import { ComboMenu, ReleaseButton, KeyboardInfo, ClipboardSwitch, useKeyboardLock, useClipboardPref, useClipboardInfo, useServerClipboard, releaseTap, typeClipboard } from './keyboard';
+import { ComboMenu, ReleaseButton, KeyboardInfo, ClipboardSwitch, useKeyboardLock, useClipboardPref, useClipboardInfo, useServerClipboard, releaseTap, typeClipboard, useMacKeys, MacKeysSwitch } from './keyboard';
 
 /*
  * The VM's screen inside Hostwerk: QEMU renders into its framebuffer, the page fetches it as PNG (only when it changed –
@@ -25,8 +25,11 @@ export function Screen({ vm, vbox = false, active = true }) {
   const [fps, setFps] = useState('normal');
   const [err, setErr] = useState(null);
   const [isFull, setIsFull] = useState(false);
-  const [clipOn, setClipOn] = useClipboardPref();
+  const mac = !vbox && !!(vm && vm.osType === 'macos'); // no clipboard helper for macOS – “Paste” types the text
+  const [clipPref, setClipOn] = useClipboardPref();
+  const clipOn = clipPref && !mac;
   const hintId = useId();
+  const macKeys = useMacKeys(vbox ? null : vm);
   const queue = useRef([]);
   const pressed = useRef(new Set());
   const base = vbox ? `/vms/vbox/${vm.uuid}` : `/vms/${vm.id}`;
@@ -106,8 +109,11 @@ export function Screen({ vm, vbox = false, active = true }) {
       if (e.isComposing) return;
       e.preventDefault(); e.stopPropagation();
       if (tap(e)) { send({ t: 'k', c: e.code, d: false }); pressed.current.delete(e.code); release(); return; }
-      if (d) pressed.current.add(e.code); else pressed.current.delete(e.code);
-      send({ t: 'k', c: e.code, d });
+      const out = macKeys.translate ? macKeys.translate(e) : null;
+      for (const k of out || [{ code: e.code, down: d }]) {
+        if (k.down) pressed.current.add(k.code); else pressed.current.delete(k.code);
+        send({ t: 'k', c: k.code, d: k.down });
+      }
     };
     const down = key(true); const up = key(false);
     // back to the page after Alt+Tab: the clipboard of this PC may have changed meanwhile
@@ -123,7 +129,7 @@ export function Screen({ vm, vbox = false, active = true }) {
       window.removeEventListener('focus', back);
       document.removeEventListener('visibilitychange', hide);
     };
-  }, [captured, vbox, clipOn]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [captured, vbox, clipOn, macKeys.translate]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const typeText = async () => {
     if (document.fullscreenElement) await document.exitFullscreen().catch(() => {});
@@ -133,7 +139,7 @@ export function Screen({ vm, vbox = false, active = true }) {
     try { await post(`${base}/type`, { text }); } catch (e) { toast.error(e.message); }
   };
   const combo = async (c) => { try { await post(vbox ? `${base}/ctrl-alt-del` : `${base}/combo`, { combo: c }); } catch (e) { toast.error(e.message); } if (captured && canvas.current) canvas.current.focus(); };
-  const paste = async () => { if (await clipboard.push({ loud: true })) toast.success(t('Clipboard sent to the VM – paste it there with Ctrl+V')); };
+  const paste = async () => { if (mac) { await typeClipboard(base); return; } if (await clipboard.push({ loud: true })) toast.success(t('Clipboard sent to the VM – paste it there with Ctrl+V')); };
   const shot = () => { const c = canvas.current; if (!c) return; const a = document.createElement('a'); a.href = c.toDataURL('image/png'); a.download = `${vm.name || 'vm'}-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')}.png`; a.click(); };
   const full = () => {
     if (document.fullscreenElement) { document.exitFullscreen().catch(() => {}); return; }
@@ -153,7 +159,8 @@ export function Screen({ vm, vbox = false, active = true }) {
         {vbox && <span className="badge">VirtualBox · {t('screenshot every few seconds')}</span>}
         <div className="grow" />
         <div className="row-tight">
-          {!vbox && <ClipboardSwitch on={clipOn} onChange={setClipOn} info={clipInfo} simple={!agentWay} />}
+          {!vbox && !mac && <ClipboardSwitch on={clipOn} onChange={setClipOn} info={clipInfo} simple={!agentWay} />}
+          {mac && <MacKeysSwitch keys={macKeys} />}
           <ComboMenu onCombo={combo} only={vbox ? ['ctrl-alt-del'] : null} onTypeClipboard={() => typeClipboard(base)} onTypeText={typeText} />
           {!vbox && <Btn className="btn ghost xs" icon={ClipboardPaste} onClick={paste} title="Send this PC's clipboard to the VM">Paste</Btn>}
           {vbox && <Btn className="btn ghost xs" icon={Type} onClick={typeText}>Type text …</Btn>}

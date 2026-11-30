@@ -61,8 +61,10 @@ Object.assign(DE, {
   '@': ['q', 'g'], '€': ['e', 'g'], 'µ': ['m', 'g'],
   ' ': ['spc', ''], '\n': ['ret', ''], '\t': ['tab', ''],
 });
-const LAYOUTS = { us: Object.fromEntries(Object.entries(US).map(([c, [q, s]]) => [c, [q, s ? 's' : '']])), de: DE };
-const MOD = { s: 'shift', g: 'alt_r' };
+/* German keyboard in macOS: the characters behind AltGr sit on other keys there (Option+L = "@"; "gs" = with Shift) */
+const DE_MAC = { ...DE, '@': ['l', 'g'], '€': ['e', 'g'], '[': ['5', 'g'], ']': ['6', 'g'], '{': ['8', 'g'], '}': ['9', 'g'], '|': ['7', 'g'], '\\': ['7', 'gs'], '~': ['n', 'g'] };
+const LAYOUTS = { us: Object.fromEntries(Object.entries(US).map(([c, [q, s]]) => [c, [q, s ? 's' : '']])), de: DE, 'de-mac': DE_MAC };
+const MOD = { s: ['shift'], g: ['alt_r'], gs: ['alt_r', 'shift'] };
 
 /** Text → list of send-key calls ([['shift','a'], ['b'] …]) for the guest's keyboard layout. Unknown characters are refused. */
 function textToKeys(text, layout = 'us') {
@@ -70,8 +72,8 @@ function textToKeys(text, layout = 'us') {
   const out = [];
   for (const ch of String(text).replace(/\r\n?/g, '\n')) {
     const k = map[ch];
-    if (!k) throw Object.assign(new Error(layout === 'de' ? `Cannot type “${ch}” – not on a German keyboard.` : `Cannot type “${ch}” – only characters of a US keyboard.`), { status: 400 });
-    out.push(k[1] ? [MOD[k[1]], k[0]] : [k[0]]);
+    if (!k) throw Object.assign(new Error(layout.startsWith('de') ? `Cannot type “${ch}” – not on a German keyboard.` : `Cannot type “${ch}” – only characters of a US keyboard.`), { status: 400 });
+    out.push(k[1] ? [...MOD[k[1]], k[0]] : [k[0]]);
   }
   return out;
 }

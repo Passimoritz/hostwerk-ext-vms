@@ -6,7 +6,7 @@ import { Console as LogConsole, runInTerminal, useAiReady, openAiPanel, useAiCon
 import { t } from '@hostwerk/i18n';
 import { Screen } from './screen';
 import { VncScreen } from './vnc';
-import { STATE, stateOf, isOn, OsIcon, VmLogo, ipOf, Crumbs, mem, gb, copy, run, go, since } from './common';
+import { STATE, stateOf, isOn, OsIcon, VmLogo, ipOf, Crumbs, mem, gb, copy, run, go, since, useAutoSave, SaveNote } from './common';
 import { removeVm, cloneVm as cloneAction, toggleTemplate, moveVm } from './menu';
 import { renameVm, takeSnapshot, exportVm, resetPassword } from './dialogs';
 import { GuestFiles } from './files';
@@ -62,11 +62,18 @@ export function VmDetail({ id, tab, engines, reloadList }) {
   // clean restart: the system shuts down by itself, then the VM starts again (the reset button is the hard way)
   const restart = () => act('restart', {}, 'Restarted');
   const remove = () => removeVm(vm, () => { go(); reloadList(); });
+  const endTrial = async (keep) => {
+    if (!(await confirmDialog({ title: keep ? t('Keep the changes of the trial run?') : t('Discard the changes of the trial run?'), text: keep ? t('The changes are written into the disks. This cannot be undone.') : t('Everything the VM wrote since the trial run started is deleted. The disks are as before.'), confirm: keep ? t('Keep') : t('Discard'), danger: !keep }))) return;
+    if (await run(() => post(`/vms/${id}/trial/end`, { keep }), keep ? 'Changes kept' : 'Changes discarded')) { await reload({ silent: true }); reloadList(); }
+  };
   const cloneVm = (linked) => cloneAction(vm, linked, reloadList);
   const busy = vm.busy || vm.creating;
   const s = STATE[st] || STATE.stopped;
   const ip = ipOf(vm);
   const goTab = (x) => go(`${id}/${x}`);
+  // macOS: "Shut down" and "Restart" go through its shutdown service – greyed out, with the reason, while it is silent
+  const noShutdown = vm.status && vm.status.macShutdown === false
+    ? t('Not possible right now: the shutdown service in macOS does not answer – macOS is still starting or installing, or the service is not set up (see “macOS” on the overview). Use the Apple menu in macOS, or “Power off”.') : null;
 
   return (
     <div className="page fade-in vm-page">
@@ -83,16 +90,21 @@ export function VmDetail({ id, tab, engines, reloadList }) {
         </div>
         <div className="actions">
           {vm.template ? <Btn className="grad" icon={Plus} onClick={() => setDialog({ source: 'template', template: vm.id })}>New VM from template …</Btn>
-            : !on ? <Btn className="primary" icon={Play} disabled={!!busy || vm.broken || (vm.encryption && vm.encryption.locked)} onClick={() => act('start', {}, null)}>Start</Btn>
+            : !on ? <Btn className="primary" icon={Play} disabled={!!busy || vm.broken || vm.foreign || (vm.encryption && vm.encryption.locked)} onClick={() => act('start', {}, null)}>Start</Btn>
               : <>
                 {st === 'paused' ? <Btn icon={Play} onClick={() => act('resume')}>Resume</Btn> : <Btn className="ghost" icon={Pause} disabled={st !== 'running'} onClick={() => act('pause')}>Pause</Btn>}
-                <Btn className="ghost" icon={RotateCw} disabled={st !== 'running' && st !== 'paused'} title={t('Shuts the system down cleanly and starts it again.')} onClick={restart}>Restart</Btn>
+                {/* the span carries the hint: a disabled button shows none of its own */}
+                <span title={noShutdown || undefined}><Btn className="ghost" icon={RotateCw} disabled={(st !== 'running' && st !== 'paused') || !!noShutdown} title={noShutdown ? undefined : t('Shuts the system down cleanly and starts it again.')} onClick={restart}>Restart</Btn></span>
                 <Btn className="ghost" icon={RotateCcw} title={t('Hard reset – like the reset button of a PC')} aria-label={t('Reset')} disabled={st !== 'running'} onClick={reset} />
                 <Btn className="ghost" icon={Power} title={t('Power off')} aria-label={t('Power off')} onClick={powerOff} />
-                <Btn className="primary" icon={Square} disabled={st === 'stopping'} onClick={() => act('stop', {}, 'Shutting down')}>Shut down</Btn>
+                <span title={noShutdown || undefined}><Btn className="primary" icon={Square} disabled={st === 'stopping' || !!noShutdown} onClick={() => act('stop', {}, 'Shutting down')}>Shut down</Btn></span>
               </>}
         </div>
       </div>
+      {on && vm.status && vm.status.stalled > 0 && <Callout kind="warn" dismissible={false} title={t('Hardly anything happens')}>{t('No disk activity and almost no load for {n} minutes. If the system is installing or updating, it may hang: look at the screen – if the picture has not changed for as long, “Reset” restarts it. A system that just waits for you looks the same.', { n: vm.status.stalled })} <Btn className="xs" onClick={() => goTab('screen')}>Screen</Btn></Callout>}
+      {vm.foreign && <Callout kind="err" dismissible={false} title={t('Made by a newer version')}>{t('This VM was made by a newer version of the extension – update the extension. It is not changed or started here.')}</Callout>}
+      {vm.trial && <Callout kind="warn" dismissible={false} title={t('Trial run')}>{t('Since {time} the VM writes into a throw-away layer. Try what you want, then shut it down and decide: keep the changes, or discard them and have the disk as before.', { time: fmtDate(vm.trial.at) })}
+        <div className="row-tight"><Btn className="xs primary" disabled={on} title={on ? t('Shut the VM down first') : undefined} onClick={() => endTrial(true)}>Keep changes …</Btn><Btn className="xs danger" disabled={on} title={on ? t('Shut the VM down first') : undefined} onClick={() => endTrial(false)}>Discard changes …</Btn></div></Callout>}
       {vm.broken && <Callout kind="err" title={t('Creation was interrupted')} dismissible={false}>{t('Hostwerk quit while this VM was being created. Delete it and create it again.')} <Btn className="xs danger" onClick={remove}>Delete</Btn></Callout>}
       {vm.creating && <Callout kind="info" title={t('The VM is being created')} dismissible={false}>{t('Hostwerk downloads and prepares the disk – this page fills in as soon as it is ready.')}</Callout>}
       {vm.install && vm.install.state === 'running' && <Callout kind="info" title={t('Windows installs itself')} dismissible={false}>{t('This takes about 15–40 minutes and restarts a few times – no need to click anything. Hostwerk switches to booting from the disk as soon as Windows reports through the guest agent.')}</Callout>}
@@ -111,7 +123,7 @@ export function VmDetail({ id, tab, engines, reloadList }) {
               : <Screen vm={vm} active />}
           </FileDrop>
           <div className="row small vm-screen-foot">
-            <span className="muted grow">{t('Drop files on the screen to copy them into the VM.')}</span>
+            <span className="muted grow">{vm.macos ? t('Drop files on the screen to copy them onto the desktop of macOS – set up once under Console → Files.') : t('Drop files on the screen to copy them into the VM.')}</span>
             {aiReady && <Btn className="xs btn-ai" icon={Sparkles} onClick={() => setAskAi(true)}>Ask AI about the screen …</Btn>}
             <Btn className="ghost xs" icon={Download} onClick={() => fetchFromVm(vm)}>Get a file from the VM …</Btn>
             {vm.status && vm.status.ports && vm.status.ports.vnc && <Btn className="ghost xs" onClick={() => setPngScreen(!pngScreen)}>{pngScreen ? t('Fluid screen (VNC)') : t('Simple screen (images)')}</Btn>}
@@ -135,6 +147,67 @@ export function VmDetail({ id, tab, engines, reloadList }) {
 }
 
 /** Overview: state and connection on the left, behaviour and management on the right – nothing else. */
+/* macOS guests (server/macos.js): how the installation goes, and the installer disk that can leave afterwards */
+function MacCard({ vm, on, reload }) {
+  const removeInstaller = async () => {
+    if (!(await confirmDialog({ title: t('Remove the macOS installer?'), text: t('Only when macOS is installed and starts from its own disk. The installer disk (about 1 GB) is deleted – Hostwerk fetches it again for a new VM.'), confirm: t('Remove') }))) return;
+    if (await run(() => post(`/vms/${vm.id}/macos/remove-installer`), 'Installer removed')) reload({ silent: true });
+  };
+  // Progress of the installation, measured by Hostwerk (Apple's own remaining time jumps with the speed of the line)
+  const [prog, setProg] = useState(null);
+  const watching = on && !!vm.macos.recovery;
+  useEffect(() => {
+    if (!watching) { setProg(null); return undefined; }
+    let gone = false;
+    const tick = () => get(`/vms/${vm.id}/macos/progress`).then((p) => { if (!gone) setProg(p); }).catch(() => {});
+    tick();
+    const iv = setInterval(tick, 5000);
+    return () => { gone = true; clearInterval(iv); };
+  }, [vm.id, watching]);
+  // The shutdown service in macOS (server/macos.js): only a running VM can tell whether it is there
+  const [helper, setHelper] = useState(null);
+  const checkHelper = () => get(`/vms/${vm.id}/macos/helper`).then(setHelper).catch(() => {});
+  useEffect(() => { setHelper(null); if (on) checkHelper(); }, [vm.id, on]);
+  const typeHelper = async () => {
+    if (!(await confirmDialog({ title: t('Type the command into the VM?'), text: t('Open the Terminal in macOS first and click into its window. Hostwerk then types the command (about two minutes) and presses Enter; macOS asks for the password of your Mac user.'), confirm: t('Type it') }))) return;
+    await run(() => post(`/vms/${vm.id}/type`, { text: `${helper.command}\n` }), 'Typed');
+  };
+  const left = (s) => (s >= 5400 ? t('about {n} hours', { n: Math.round(s / 3600) }) : s >= 90 ? t('about {n} minutes', { n: Math.round(s / 60) }) : t('under 2 minutes'));
+  return (
+    <div className="card">
+      <div className="card-head"><Info size={16} aria-hidden="true" /><h3>macOS</h3><span className="grow" /></div>
+      <div className="card-body stack">
+        {prog && prog.active && prog.phase === 'download' && (
+          <div className="vm-macprog" role="status">
+            <div className="row-tight small"><b>{t('macOS is being downloaded and prepared')}</b><span className="grow" /><span className="muted">{prog.percent != null ? `${prog.percent} %` : ''}</span></div>
+            {prog.percent != null && <div className="vm-bar" aria-hidden="true"><span style={{ width: `${prog.percent}%` }} /></div>}
+            <div className="small muted">{[prog.total ? t('{done} of about {total} written', { done: fmtBytes(prog.written), total: fmtBytes(prog.total) }) : fmtBytes(prog.written), prog.rate ? `${fmtBytes(prog.rate)}/s` : t('measuring …'), prog.etaSec != null ? t('{time} left', { time: left(prog.etaSec) }) : null].filter(Boolean).join(' · ')}</div>
+            <div className="tiny muted">{t('Measured by Hostwerk from what the installer writes to the disk – the time shown in the installer itself jumps with the speed of the line.')}</div>
+          </div>
+        )}
+        {prog && prog.active && prog.phase === 'install' && <div className="small" role="status"><b>{t('macOS is downloaded and prepared – the installer restarts the VM a few times now.')}</b> <span className="muted">{t('This part cannot be measured from outside; it took about 35 minutes in the test.')}</span></div>}
+        {vm.macos.recovery ? <>
+          <div className="small">{t('1. At the start choose “macOS Base System” with the arrow keys and Enter. 2. Open Disk Utility, choose the empty “QEMU HARDDISK” and erase it (APFS). 3. Close Disk Utility and choose “Reinstall macOS”. The VM restarts a few times – choose “macOS Installer” then, and later the name of your disk.')}</div>
+          <div className="row-tight"><Btn className="btn sm" icon={Eraser} disabled={on} title={on ? t('Shut the VM down first.') : undefined} onClick={removeInstaller}>Remove installer …</Btn></div>
+        </> : <div className="small">{t('macOS starts from its own disk – the boot picker chooses it by itself after a moment.')}</div>}
+        <Callout kind="warn" dismissible={false} title={t('Apple Account: sign-in can fail')}>{t('App Store, iCloud, iMessage and FaceTime can answer with “An unknown error occurred” in this VM – Apple checks the serial number of the Mac, and a VM has none of a real one. In the test the App Store let the sign-in through on a later try; iCloud and iMessage were not tried. The App Store only offers the Xcode for the newest macOS: an Xcode for this macOS is on developer.apple.com (Safari, More Downloads), the command line tools alone come with “xcode-select --install”. Other apps: from their makers’ websites.')}</Callout>
+        {on && helper && helper.installed === true && <div className="small">{t('“Shut down” and “Restart” work: the shutdown service runs in this macOS.')}</div>}
+        {on && helper && helper.installed === false && (
+          <Callout kind="info" dismissible={false} title={t('“Shut down” needs a small service in macOS')}>
+            <div className="stack">
+              <div>{t('macOS does not answer the power button of a VM. Run this line once in the Terminal of macOS – it sets up a service that shuts macOS down when Hostwerk asks (reachable from this PC only). Until then: shut macOS down from its Apple menu.')}</div>
+              <code className="mono vm-code">{helper.command}</code>
+              <div className="row-tight"><Btn className="btn xs" icon={Copy} onClick={() => copy(helper.command)}>Copy</Btn><Btn className="btn xs" icon={Keyboard} onClick={typeHelper}>Type into the VM …</Btn><Btn className="btn xs ghost" icon={RotateCw} onClick={checkHelper}>Check again</Btn></div>
+            </div>
+          </Callout>
+        )}
+        {Object.keys(vm.snapshots || {}).length > 0 && <Callout kind="info" title={t('Before a big macOS update')}>{t('Make a backup first, delete snapshots you no longer need (with one, every change is stored twice) and keep at least 30 GB free inside macOS. In a test an upgrade stood still on a disk with a snapshot – whether the snapshot caused it is not proven.')}</Callout>}
+        <div className="small muted">{t('There is no guest agent for macOS: Hostwerk shows no IP address of this VM. Files go over SSH (Console → Files).')}</div>
+      </div>
+    </div>
+  );
+}
+
 function Overview({ vm, on, engines, onClone, onRemove, reload, reloadList }) {
   const agent = vm.status && vm.status.agent;
   const stats = vm.status && vm.status.stats;
@@ -143,7 +216,7 @@ function Overview({ vm, on, engines, onClone, onRemove, reload, reloadList }) {
   const toggle = (k) => async (v) => { await run(() => put(`/vms/${vm.id}`, { [k]: v })); reload({ silent: true }); };
   const template = () => toggleTemplate(vm, () => { reload({ silent: true }); reloadList(); });
   const ip = ipOf(vm);
-  const hist = useStatsHistory(vm.id, on);
+  const hist = useStatsHistory(vm.id, on, !!(vm.status && vm.status.wsl));
   const startedAt = on && vm.status ? vm.status.startedAt : null;
   const cpuHist = hist.map((x) => x.cpu || 0);
   const memHist = hist.map((x) => x.memory || 0);
@@ -174,7 +247,7 @@ function Overview({ vm, on, engines, onClone, onRemove, reload, reloadList }) {
             <InfoTip pop title={t('Guest agent')}>{t('A small helper inside the VM (qemu-guest-agent). With it Hostwerk sees the IP addresses, shuts down cleanly and freezes the file system for consistent snapshots and backups. Ready-made Linux VMs bring it along; on Windows install it from the virtio-win ISO.')}</InfoTip>
           </div>
           <div className="card-body stack">
-            {on && <div className="row-tight small"><span className={`vm-dot ${agent && agent.ok ? 'running' : 'starting'}`} aria-hidden="true" /><span className={agent && agent.ok ? '' : 'muted'}>{agent && agent.ok ? t('Guest agent connected') : t('Waiting for the guest agent …')}</span></div>}
+            {on && !vm.macos && <div className="row-tight small"><span className={`vm-dot ${agent && agent.ok ? 'running' : 'starting'}`} aria-hidden="true" /><span className={agent && agent.ok ? '' : 'muted'}>{agent && agent.ok ? t('Guest agent connected') : t('Waiting for the guest agent …')}</span></div>}
             {vm.ssh ? <>
               <code className="mono vm-code vm-code-wrap">{vm.ssh.command}</code>
               <div className="row-tight"><Btn className="xs" icon={Copy} onClick={() => copy(vm.ssh.command)}>Copy</Btn>{on && <Btn className="xs" icon={Terminal} onClick={() => runInTerminal(vm.ssh.command, { title: vm.name })}>Terminal</Btn>}</div>
@@ -183,6 +256,7 @@ function Overview({ vm, on, engines, onClone, onRemove, reload, reloadList }) {
             {agent && agent.ok && agent.os && <div className="small muted">{agent.os}{agent.hostname ? ` · ${agent.hostname}` : ''}{(agent.addresses || []).length > 1 ? ` · ${agent.addresses.filter((a) => a.type === 'ipv4').map((a) => `${a.iface} ${a.ip}`).join(', ')}` : ''}</div>}
           </div>
         </div>
+        {vm.macos && <MacCard vm={vm} on={on} reload={reload} />}
         {(vm.appInfo || (vm.cloud && vm.cloud.start)) && <AppCard vm={vm} on={on} />}
       </div>
       <div className="stack">
@@ -202,6 +276,7 @@ function Overview({ vm, on, engines, onClone, onRemove, reload, reloadList }) {
             <div className="row-tight vm-manage">
               <Btn className="sm" icon={PenLine} disabled={!!vm.busy || !!vm.creating} onClick={() => renameVm(vm, () => { reload({ silent: true }); reloadList(); })}>Rename …</Btn>
               <Btn className="sm" icon={Copy} disabled={on} title={on ? t('Shut the VM down first') : t('A full, independent copy.')} onClick={() => onClone(false)}>Copy …</Btn>
+              {!vm.template && !vm.linkedTo && !vm.trial && !vm.foreign && <span title={on ? t('Shut the VM down first') : t('Start the VM on a throw-away layer – keep or discard the changes afterwards.')}><Btn className="sm" icon={History} disabled={on} onClick={async () => { if (await run(() => post(`/vms/${vm.id}/trial`), 'Trial run open – start the VM')) reload({ silent: true }); }}>Trial run</Btn></span>}
               {!vm.template && <Btn className="sm" icon={Layers} disabled={on || !!vm.encryption} title={vm.encryption ? t('Not for encrypted VMs') : t('Shares the disk – fast and small.')} onClick={() => onClone(true)}>Clone …</Btn>}
               <Btn className="sm" icon={Box} disabled={on || !!vm.linkedTo || (!vm.template && !!vm.encryption)} title={vm.template ? t('New VMs start from it as linked clones.') : t('Set up once, then new VMs from it in seconds as linked clones.')} onClick={template}>{vm.template ? t('Normal VM again') : t('Template')}</Btn>
               <ExportButton vm={vm} on={on} />
@@ -220,17 +295,18 @@ function Overview({ vm, on, engines, onClone, onRemove, reload, reloadList }) {
 }
 
 /** CPU and memory of the VM's QEMU process over the last minutes – Hostwerk keeps them per process (GET /stats/<process>). */
-function useStatsHistory(id, on) {
+function useStatsHistory(id, on, wsl = false) {
   const [hist, setHist] = useState([]);
   useEffect(() => {
     setHist([]);
     if (!on) return undefined;
     let alive = true;
-    const tick = () => get(`/stats/vm-${id}`).then((r) => { if (alive && Array.isArray(r)) setHist(r); }).catch(() => { /* older Hostwerk: no history – the card stays without the lines */ });
+    // QEMU inside WSL (macOS guests on Windows): Hostwerk's own history is that of wsl.exe – the extension keeps the real one
+    const tick = () => get(wsl ? `/vms/${id}/stats` : `/stats/vm-${id}`).then((r) => { if (alive && Array.isArray(r)) setHist(r); }).catch(() => { /* older Hostwerk: no history – the card stays without the lines */ });
     tick();
     const timer = setInterval(tick, 5000);
     return () => { alive = false; clearInterval(timer); };
-  }, [id, on]);
+  }, [id, on, wsl]);
   return hist;
 }
 
@@ -304,9 +380,11 @@ function Notes({ vm, reload }) {
   const [text, setText] = useState(vm.notes || '');
   useEffect(() => setText(vm.notes || ''), [vm.id]); // eslint-disable-line react-hooks/exhaustive-deps
   const dirty = text !== (vm.notes || '');
+  // saved by itself a moment after the last key (and when leaving the page) – no Save button
+  const auto = useAutoSave(text, { dirty, delay: 1200, save: async () => { const ok = await run(() => put(`/vms/${vm.id}`, { notes: text })); if (ok) reload({ silent: true }); return !!ok; } });
   return (
     <div className="card">
-      <div className="card-head"><StickyNote size={16} aria-hidden="true" /><h3>{t('Notes')}</h3><span className="grow" />{dirty && <Btn className="btn xs primary" onClick={async () => { await run(() => put(`/vms/${vm.id}`, { notes: text }), 'Saved'); reload({ silent: true }); }}>Save</Btn>}</div>
+      <div className="card-head"><StickyNote size={16} aria-hidden="true" /><h3>{t('Notes')}</h3><span className="grow" /><SaveNote state={dirty || auto === 'saved' ? auto : 'idle'} /></div>
       <div className="card-body"><textarea className="input vm-notes" rows={3} value={text} onChange={(e) => setText(e.target.value)} placeholder={t('Passwords belong in the password manager – here: what the VM is for, what runs on it …')} /></div>
     </div>
   );
@@ -440,22 +518,37 @@ function Hardware({ vm, on, reload }) {
   // what the VM has now, as the form holds it (graphics options are only stored when chosen: none = 0 / '')
   const stored = { cpus: vm.cpus, memoryMb: vm.memoryMb, firmware: vm.firmware, vga: vm.vga, vramMb: vm.vramMb || 0, resolution: vm.resolution || '', display: vm.display, boot: vm.boot, osType: vm.osType, sound: !!vm.sound };
   const [f, setF] = useState(stored);
-  useEffect(() => setF(stored), [vm.id, vm.cpus, vm.memoryMb, vm.firmware, vm.vga, vm.vramMb, vm.resolution, vm.display, vm.boot, vm.sound]); // eslint-disable-line react-hooks/exhaustive-deps
+  // what the server stored comes back into the form – but not over something typed a moment ago (it is saved next)
+  const touched = useRef(0);
+  const edit = (v) => { touched.current = Date.now(); setF(v); };
+  useEffect(() => { if (Date.now() - touched.current > 1500) setF(stored); }, [vm.id, vm.cpus, vm.memoryMb, vm.firmware, vm.vga, vm.vramMb, vm.resolution, vm.display, vm.boot, vm.sound]); // eslint-disable-line react-hooks/exhaustive-deps
   // compare like the form holds it: switches as booleans, number fields as text (an input gives "2048" for 2048)
   const dirty = Object.keys(f).some((k) => (k === 'sound' ? f.sound !== stored.sound : String(f[k]) !== String(stored[k])));
+  const mac = !!vm.macos; // UEFI, no sound, the screen in Hostwerk, OpenCore decides what boots
   const card = GRAPHICS.find((g) => g.id === f.vga) || GRAPHICS[0];
   // an emptied number field is 0 – nothing to save, and the server would only answer with an error
   const sizesOk = Number.isInteger(f.cpus) && f.cpus >= 1 && Number.isFinite(f.memoryMb) && f.memoryMb >= 256;
-  const save = async () => { if (await run(() => put(`/vms/${vm.id}`, f), 'Saved')) reload({ silent: true }); };
+  // saved by itself a moment after the last change – no Save button; values the server refuses stay in the form, marked
+  const auto = useAutoSave(f, { dirty, valid: sizesOk && !on, save: async () => { const ok = await run(() => put(`/vms/${vm.id}`, f)); if (ok) reload({ silent: true }); return !!ok; } });
   const setCd = async (iso) => { if (await run(() => put(`/vms/${vm.id}`, { cdrom: iso }), iso ? 'ISO inserted' : 'Ejected')) reload({ silent: true }); };
   const chooseIso = async () => { const p = canPickPath() ? await pickPath({ mode: 'file', title: t('Choose an ISO'), filters: [{ name: 'ISO', extensions: ['iso', 'img'] }] }) : await promptDialog({ title: t('Insert ISO'), label: t('Path'), value: '' }); if (p) setCd(p); };
   const addDisk = async () => { const v = await promptDialog({ title: t('Add a disk'), label: t('Size in GB'), value: '20', confirm: t('Add') }); if (v && await run(() => post(`/vms/${vm.id}/disks`, { sizeGb: Number(v) }), 'Disk added')) reload({ silent: true }); };
   const grow = async (d) => { const v = await promptDialog({ title: t('Enlarge {disk}', { disk: d.id }), text: t('The partition inside grows on its own on ready-made Linux; otherwise enlarge it in the VM.'), label: t('New size in GB'), value: String(Math.ceil((d.virtualSize || 0) / 2 ** 30) + 10), confirm: t('Enlarge') }); if (v && await run(() => put(`/vms/${vm.id}/disks/${d.id}`, { sizeGb: Number(v) }), 'Enlarged')) reload({ silent: true }); };
   const dropDisk = async (d) => { if (await confirmDialog({ title: t('Remove {disk}?', { disk: d.id }), text: t('The disk file is deleted.'), confirm: t('Remove'), danger: true })) { if (await run(() => del(`/vms/${vm.id}/disks/${d.id}`))) reload({ silent: true }); } };
   const compact = async (d) => {
-    if (!(await confirmDialog({ title: t('Compact {disk}?', { disk: d.id }), text: t('Unused space goes back to this PC. Tip: run “Free unused blocks” while the VM runs first, then shut it down and compact.'), confirm: t('Compact') }))) return;
-    const r = await run(() => post(`/vms/${vm.id}/disks/${d.id}/compact`));
+    const plain = !d.encrypted;
+    const a = await confirmDialog({ title: t('Compact {disk}?', { disk: d.id }), text: t('Unused space goes back to this PC. Tip: run “Free unused blocks” while the VM runs first, then shut it down and compact.'), confirm: t('Compact'), checkbox: plain ? { label: t('Compress too – much smaller, takes longer, reading gets a bit slower'), checked: false } : null });
+    if (!(plain ? a && a.ok : a)) return;
+    const r = await run(() => post(`/vms/${vm.id}/disks/${d.id}/compact`, { compress: plain && a.checked }));
     if (r && r.job) { const j = await waitJob(r.job).catch((e) => { toast.error(e.message); return null; }); if (j && j.result) toast.success(t('Compacted: {saved} given back', { saved: fmtBytes(j.result.saved) })); reload({ silent: true }); }
+  };
+  // macOS on Windows: the disk may live inside WSL (faster writing) – with the way back
+  const move = async (toWsl) => {
+    if (!(await confirmDialog({ title: toWsl ? t('Move the disk into WSL?') : t('Move the disk back to the VM folder?'),
+      text: toWsl ? t('Writing gets faster, saving at once a bit slower. The disk then lives only inside Hostwerk’s WSL distribution: if that is removed or damaged, the disk is gone – keep backups. While moving, the space is needed twice, and WSL does not give freed space back by itself. You can move it back at any time.') : t('The disk is copied back into the VM folder – this takes as long as copying a file of its size. WSL does not give the freed space back by itself.'),
+      confirm: t('Move') }))) return;
+    const r = await run(() => post(`/vms/${vm.id}/macos/disk-location`, { inWsl: toWsl }));
+    if (r && r.job) { await waitJob(r.job).then(() => toast.success(t('Disk moved'))).catch((e) => toast.error(e.message)); reload({ silent: true }); }
   };
   const attach = async () => {
     const p = canPickPath() ? await pickPath({ mode: 'file', title: t('Choose a disk image'), filters: [{ name: 'Disk', extensions: ['qcow2', 'vdi', 'vmdk', 'vhd', 'vhdx', 'img', 'raw'] }] }) : await promptDialog({ title: t('Attach a disk'), label: t('Path'), value: '' });
@@ -470,32 +563,32 @@ function Hardware({ vm, on, reload }) {
     <div className="stack">
       {on && <Callout kind="info" dismissible={false}>{t('CPU, memory, firmware and disks change when the VM is off. The ISO can be changed while it runs.')}</Callout>}
       <div className="card">
-        <div className="card-head"><Cpu size={16} aria-hidden="true" /><h3>{t('System')}</h3><span className="grow" />{dirty && <Btn className="btn primary sm" disabled={off || !sizesOk} title={sizesOk ? undefined : t('At least 1 CPU core and 256 MB of memory.')} onClick={save}>Save</Btn>}</div>
+        <div className="card-head"><Cpu size={16} aria-hidden="true" /><h3>{t('System')}</h3><span className="grow" /><SaveNote state={dirty || auto === 'saved' ? auto : 'idle'} invalid={t('At least 1 CPU core and 256 MB of memory.')} /></div>
         <div className="card-body grid grid-3">
-          <Field label="CPU cores"><input className="input" type="number" min={1} disabled={off} value={f.cpus} onChange={(e) => setF({ ...f, cpus: Number(e.target.value) })} /></Field>
-          <Field label="Memory (MB)" hint={f.memoryMb >= 1024 ? `= ${mem(f.memoryMb)}` : undefined}><input className="input" type="number" min={256} step={256} disabled={off} value={f.memoryMb} onChange={(e) => setF({ ...f, memoryMb: Number(e.target.value) })} /></Field>
-          <Field label="Firmware"><Seg value={f.firmware} onChange={(v) => !off && setF({ ...f, firmware: v })} options={lock([{ id: 'bios', label: 'BIOS' }, { id: 'uefi', label: 'UEFI' }])} /></Field>
+          <Field label="CPU cores"><input className="input" type="number" min={1} disabled={off} value={f.cpus} onChange={(e) => edit({ ...f, cpus: Number(e.target.value) })} /></Field>
+          <Field label="Memory (MB)" hint={f.memoryMb >= 1024 ? `= ${mem(f.memoryMb)}` : undefined}><input className="input" type="number" min={256} step={256} disabled={off} value={f.memoryMb} onChange={(e) => edit({ ...f, memoryMb: Number(e.target.value) })} /></Field>
+          {!mac && <Field label="Firmware"><Seg value={f.firmware} onChange={(v) => !off && edit({ ...f, firmware: v })} options={lock([{ id: 'bios', label: 'BIOS' }, { id: 'uefi', label: 'UEFI' }])} /></Field>}
           <Field label="Graphics card" hint={t(card.text)}>
-            <select className="select" disabled={off} value={f.vga} onChange={(e) => { const v = e.target.value; const g = GRAPHICS.find((x) => x.id === v); setF({ ...f, vga: v, ...(v === 'virtio-gl' ? { display: 'window' } : {}), ...(g.vram ? {} : { vramMb: 0 }), ...(g.res ? {} : { resolution: '' }) }); }}>
-              {GRAPHICS.filter((g) => vm.arch !== 'aarch64' || g.id === 'virtio').map((g) => <option key={g.id} value={g.id}>{t(g.label)}</option>)}
+            <select className="select" disabled={off} value={f.vga} onChange={(e) => { const v = e.target.value; const g = GRAPHICS.find((x) => x.id === v); edit({ ...f, vga: v, ...(v === 'virtio-gl' ? { display: 'window' } : {}), ...(g.vram ? {} : { vramMb: 0 }), ...(g.res ? {} : { resolution: '' }) }); }}>
+              {GRAPHICS.filter((g) => (vm.arch !== 'aarch64' || g.id === 'virtio') && (!mac || ['vmware', 'std'].includes(g.id))).map((g) => <option key={g.id} value={g.id}>{t(g.label)}</option>)}
             </select>
           </Field>
-          <Field label="Start resolution" hint={card.res ? 'The size the screen starts in – the system can still change it.' : 'This card takes its size from the system in the VM.'}>
-            <select className="select" disabled={off || !card.res} value={f.resolution} onChange={(e) => setF({ ...f, resolution: e.target.value })}>
+          <Field label="Start resolution" hint={mac ? 'macOS starts in this size. With a chosen size Hostwerk uses the standard graphics card.' : card.res ? 'The size the screen starts in – the system can still change it.' : 'This card takes its size from the system in the VM.'}>
+            <select className="select" disabled={off || (!mac && !card.res)} value={f.resolution} onChange={(e) => edit({ ...f, resolution: e.target.value, ...(mac ? { vga: e.target.value ? 'std' : 'vmware' } : {}) })}>
               <option value="">{t('Automatic')}</option>
               {RESOLUTIONS.map((r) => <option key={r} value={r}>{r.replace('x', ' × ')}</option>)}
               {f.resolution && !RESOLUTIONS.includes(f.resolution) && <option value={f.resolution}>{f.resolution.replace('x', ' × ')}</option>}
             </select>
           </Field>
           <Field label="Video memory" hint={card.vram ? 'More helps with high resolutions and several screens.' : 'This card manages its memory itself.'}>
-            <select className="select" disabled={off || !card.vram} value={f.vramMb} onChange={(e) => setF({ ...f, vramMb: Number(e.target.value) })}>
+            <select className="select" disabled={off || !card.vram} value={f.vramMb} onChange={(e) => edit({ ...f, vramMb: Number(e.target.value) })}>
               <option value={0}>{t('Standard (16 MB)')}</option>
               {[32, 64, 128, 256].map((n) => <option key={n} value={n}>{n} MB</option>)}
             </select>
           </Field>
-          <Field label="Sound" hint="Plays on this PC’s speakers."><label className="row"><Switch checked={f.sound} disabled={off} onChange={(v) => setF({ ...f, sound: v })} /> <span>{f.sound ? t('On') : t('Off')}</span></label></Field>
-          <Field label="Screen" hint="In Hostwerk, or as a separate window on this PC (smoother for desktops)."><Seg value={f.display} onChange={(v) => !off && setF({ ...f, display: v })} options={lock([{ id: 'web', label: t('In Hostwerk') }, { id: 'window', label: t('Own window') }])} /></Field>
-          <Field label="Boot from"><Seg value={f.boot} onChange={(v) => !off && setF({ ...f, boot: v })} options={lock([{ id: 'disk', label: t('Disk') }, { id: 'cdrom', label: 'ISO' }])} /></Field>
+          {!mac && <Field label="Sound" hint="Plays on this PC’s speakers."><label className="row"><Switch checked={f.sound} disabled={off} onChange={(v) => edit({ ...f, sound: v })} /> <span>{f.sound ? t('On') : t('Off')}</span></label></Field>}
+          {!mac && <Field label="Screen" hint="In Hostwerk, or as a separate window on this PC (smoother for desktops)."><Seg value={f.display} onChange={(v) => !off && edit({ ...f, display: v })} options={lock([{ id: 'web', label: t('In Hostwerk') }, { id: 'window', label: t('Own window') }])} /></Field>}
+          {!mac && <Field label="Boot from"><Seg value={f.boot} onChange={(v) => !off && edit({ ...f, boot: v })} options={lock([{ id: 'disk', label: t('Disk') }, { id: 'cdrom', label: 'ISO' }])} /></Field>}
         </div>
       </div>
       <div className="card">
@@ -504,7 +597,8 @@ function Hardware({ vm, on, reload }) {
           {(vm.diskInfo || []).map((d) => (
             <div key={d.id} className="list-row-item">
               <HardDrive size={16} aria-hidden="true" />
-              <div className="grow"><div className="list-row-title">{d.id} <span className="badge">{d.bus}</span>{d.backing && <span className="badge">{t('linked')}</span>}</div><div className="list-row-sub small muted">{t('{used} used of {size}', { used: gb(d.actualSize), size: gb(d.virtualSize) })} · <span className="mono">{d.file}</span></div></div>
+              <div className="grow"><div className="list-row-title">{d.id} <span className="badge">{d.bus}</span>{d.backing && <span className="badge">{t('linked')}</span>}{d.inWsl && <span className="badge accent">{t('inside WSL')}</span>}</div><div className="list-row-sub small muted">{t('{used} used of {size}', { used: gb(d.actualSize), size: gb(d.virtualSize) })} · <span className="mono">{d.file}</span></div></div>
+              {mac && navigator.platform.startsWith('Win') && <Btn className="btn xs" disabled={off} onClick={() => move(!d.inWsl)}>{d.inWsl ? t('Move to the VM folder …') : t('Move into WSL …')}</Btn>}
               <Btn className="btn xs" disabled={off || !!d.backing} onClick={() => compact(d)} title={d.backing ? t('Linked disks cannot be compacted') : undefined}>Compact …</Btn>
               <Btn className="btn xs" disabled={off} onClick={() => grow(d)}>Enlarge …</Btn>
               {(vm.diskInfo || []).length > 1 && <Btn className="btn xs ghost" icon={Trash2} disabled={off} onClick={() => dropDisk(d)} aria-label={t('Remove')} />}
@@ -512,7 +606,7 @@ function Hardware({ vm, on, reload }) {
           ))}
         </div>
       </div>
-      <Encryption vm={vm} on={on} reload={reload} />
+      {!mac && <Encryption vm={vm} on={on} reload={reload} />}
       <Limits vm={vm} reload={reload} />
       <div className="card">
         <div className="card-head"><Keyboard size={16} aria-hidden="true" /><h3>{t('Keyboard')}</h3><span className="grow" /></div>
@@ -564,7 +658,7 @@ function Encryption({ vm, on, reload }) {
   );
 }
 
-/** Files dropped on the screen go into the VM (desktop/home of its user) through the guest agent. */
+/** Files dropped on the screen go into the VM (desktop/home of its user) through the guest agent, over SSH for macOS. */
 function FileDrop({ vm, children }) {
   const [over, setOver] = useState(false);
   const [busy, setBusy] = useState(null);
@@ -590,7 +684,7 @@ function FileDrop({ vm, children }) {
   );
 }
 async function fetchFromVm(vm) {
-  const p = await promptDialog({ title: t('Get a file from the VM'), text: t('Full path in the VM, e.g. /home/user/report.pdf or C:\\Users\\user\\Desktop\\report.pdf.'), label: t('Path in the VM'), value: '', confirm: t('Download') });
+  const p = await promptDialog({ title: t('Get a file from the VM'), text: vm.macos ? t('Full path in the VM, e.g. /Users/name/Desktop/report.pdf.') : t('Full path in the VM, e.g. /home/user/report.pdf or C:\\Users\\user\\Desktop\\report.pdf.'), label: t('Path in the VM'), value: '', confirm: t('Download') });
   if (!p) return;
   const a = document.createElement('a');
   a.href = apiUrl(`/api/vms/${vm.id}/guest/download?path=${encodeURIComponent(p)}`);
@@ -603,11 +697,13 @@ function Limits({ vm, reload }) {
   const cur = vm.limits || { iops: 0, mbps: 0, cpuShare: 100, priority: 'normal' };
   const [f, setF] = useState(cur);
   useEffect(() => setF(vm.limits || cur), [vm.id, JSON.stringify(vm.limits)]); // eslint-disable-line react-hooks/exhaustive-deps
-  const dirty = JSON.stringify(f) !== JSON.stringify(cur);
-  const save = async () => { if (await run(() => put(`/vms/${vm.id}`, { limits: { ...f, iops: Number(f.iops) || 0, mbps: Number(f.mbps) || 0, cpuShare: Number(f.cpuShare) } }), 'Saved')) reload({ silent: true }); };
+  // compared as numbers: a number field gives "200" for 200, and what the server stored must not count as a change
+  const norm = (x) => ({ iops: Number(x.iops) || 0, mbps: Number(x.mbps) || 0, cpuShare: Number(x.cpuShare), priority: x.priority });
+  const dirty = JSON.stringify(norm(f)) !== JSON.stringify(norm(cur));
+  const auto = useAutoSave(norm(f), { dirty, save: async () => { const ok = await run(() => put(`/vms/${vm.id}`, { limits: norm(f) })); if (ok) reload({ silent: true }); return !!ok; } });
   return (
     <div className="card">
-      <div className="card-head"><Gauge size={16} aria-hidden="true" /><h3>{t('Limits')}</h3><span className="grow" />{dirty && <Btn className="btn primary sm" onClick={save}>Save</Btn>}</div>
+      <div className="card-head"><Gauge size={16} aria-hidden="true" /><h3>{t('Limits')}</h3><span className="grow" /><SaveNote state={dirty || auto === 'saved' ? auto : 'idle'} /></div>
       <div className="card-body stack">
         <div className="small muted">{t('So this PC stays responsive. Changes apply at once, also while the VM runs.')}</div>
         <div className="grid grid-2">
@@ -808,11 +904,19 @@ function NetMode({ vm, on, reload }) {
     <div className="card">
       <div className="card-head"><Globe size={16} aria-hidden="true" /><h3>{t('Connection')}</h3><span className="grow" /></div>
       <div className="card-body stack">
-        <Seg value={mode} onChange={(v) => { if (on) return; if (v === 'bridge') { if (taps[0]) set({ mode: 'bridge', tap: vm.net.tap || taps[0].name }); else toast.warn(t('No TAP adapter on this PC yet – see the note below.')); } else set({ mode: v }); }} options={[{ id: 'user', label: t('NAT (recommended)') }, { id: 'bridge', label: t('Network bridge') }, { id: 'none', label: t('No network') }].map((o) => ({ ...o, disabled: on }))} />
+        <Seg value={mode} onChange={(v) => { if (on) return; if (v === 'bridge') { if (taps[0]) set({ mode: 'bridge', tap: vm.net.tap || taps[0].name }); else toast.warn(t('No TAP adapter on this PC yet – see the note below.')); } else set({ mode: v }); }} options={[{ id: 'user', label: t('NAT (recommended)') }, { id: 'bridge', label: t('Network bridge') }, { id: 'none', label: t('No network') }].filter((o) => !vm.macos || o.id !== 'bridge').map((o) => ({ ...o, disabled: on }))} />
         {mode === 'bridge' && taps.length > 0 && (
           <Field label="TAP adapter"><select className="select" value={vm.net.tap || ''} disabled={on} onChange={(e) => set({ mode: 'bridge', tap: e.target.value })}>{taps.map((x) => <option key={x.name} value={x.name}>{x.name} · {x.description} · {x.status}</option>)}{vm.net.tap && !taps.some((x) => x.name === vm.net.tap) && <option value={vm.net.tap}>{vm.net.tap} ({t('missing')})</option>}</select></Field>
         )}
         <div className="small muted">{mode === 'bridge' ? t('The VM is its own device in your home network and gets its address from your router. Port forwarding and shared folders do not apply.') : mode === 'none' ? t('The VM has no network (internal networks still work).') : t('The VM is behind its own small router (NAT): internet yes, reachable from this PC through port forwarding.')}</div>
+        {mode === 'user' && (
+          <div className="svc-meta">
+            <div><div className="k">{t('Address in the VM')}</div><div className="v mono small">10.0.2.15</div></div>
+            <div><div className="k">{t('Router and this PC')}</div><div className="v mono small">10.0.2.2</div></div>
+            <div><div className="k">DNS</div><div className="v mono small">10.0.2.3</div></div>
+            <div><div className="k">{t('Network')}</div><div className="v mono small">10.0.2.0/24</div></div>
+          </div>
+        )}
         {/* how to set up a bridge: as a note when the bridge is chosen, otherwise folded away (NAT is what almost everyone uses) */}
         {mode === 'bridge' ? (
           <Callout kind={taps.length ? 'info' : 'warn'} dismissible={false} title={t('Network bridge on Windows')}>
@@ -840,7 +944,7 @@ function NetworkTab({ vm, on, reload, engines }) {
   return (
     <div className="stack">
       <NetMode vm={vm} on={on} reload={reload} />
-      <InternalNets vm={vm} on={on} reload={reload} />
+      {!vm.macos && <InternalNets vm={vm} on={on} reload={reload} />}
       <SharedFolders vm={vm} on={on} reload={reload} />
       <div className="card">
         <div className="card-head"><ArrowLeftRight size={16} aria-hidden="true" /><h3>{t('Port forwarding')}</h3><span className="grow" /><Btn className="btn sm primary" icon={Plus} onClick={() => setAdd({ proto: 'tcp', host: '', guest: '', label: '', bind: 'local' })}>Add …</Btn></div>
@@ -862,7 +966,7 @@ function NetworkTab({ vm, on, reload, engines }) {
       <div className="card">
         <div className="card-head"><Cable size={16} aria-hidden="true" /><h3>{t('Network card')}</h3><span className="grow" /></div>
         <div className="card-body row">
-          <Seg value={vm.net.model} onChange={(m) => !on && model(m)} options={[{ id: 'virtio', label: 'virtio' }, { id: 'e1000e', label: 'Intel e1000e' }, { id: 'rtl8139', label: 'Realtek 8139' }].map((o) => ({ ...o, disabled: on }))} />
+          <Seg value={vm.net.model} onChange={(m) => !on && model(m)} options={[{ id: 'virtio', label: 'virtio' }, { id: 'e1000e', label: 'Intel e1000e' }, { id: 'rtl8139', label: 'Realtek 8139' }].filter((o) => !vm.macos || o.id === 'virtio').map((o) => ({ ...o, disabled: on }))} />
           <span className="small muted grow">{t('virtio is fastest (Linux); Windows installers know e1000e.')} {on ? t('Change when the VM is off.') : ''}</span>
           <span className="mono small">{vm.net.mac}</span>
         </div>

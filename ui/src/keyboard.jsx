@@ -1,8 +1,9 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Keyboard, ChevronDown, ClipboardPaste, Type, Unlock } from 'lucide-react';
 import { get, post } from '@hostwerk/api';
 import { Btn, Switch, InfoTip, toast } from '@hostwerk/ui';
 import { t } from '@hostwerk/i18n';
+import { macTranslator } from './mackeys.mjs';
 
 /*
  * What both screens share (screen.jsx – pictures, vnc.jsx – noVNC):
@@ -15,6 +16,28 @@ import { t } from '@hostwerk/i18n';
  */
 
 export const RELEASE_KEY = 'ControlRight';
+
+/* macOS: Windows shortcuts as Mac shortcuts (mackeys.mjs) – on unless switched off, remembered on this PC */
+const MAC_PREF = 'hw-vms-mackeys';
+export function useMacKeys(vm) {
+  const mac = !!(vm && vm.osType === 'macos');
+  const [pref, setPref] = useState(() => { try { return localStorage.getItem(MAC_PREF) !== 'off'; } catch { return true; } });
+  const set = (v) => { setPref(v); try { localStorage.setItem(MAC_PREF, v ? 'on' : 'off'); } catch { /* ignore */ } };
+  const on = mac && pref;
+  const german = !!(vm && vm.keyboard === 'de');
+  const translate = useMemo(() => (on ? macTranslator({ german }) : null), [on, german]);
+  return { mac, on, set, translate };
+}
+export function MacKeysSwitch({ keys }) {
+  return (
+    <div className="row-tight small">
+      <label className="row-tight"><Switch checked={keys.on} onChange={keys.set} /> <span>{t('Mac shortcuts')}</span></label>
+      <InfoTip pop title={t('Mac shortcuts')}>
+        {t('Ctrl works like Command: Ctrl+C, Ctrl+V, Ctrl+Z or Ctrl+W do in macOS what they do in Windows. The Windows key is then macOS’s Control. With the keyboard of the VM set to German, AltGr+Q types “@”, and AltGr with 7, 8, 9 and 0 the brackets.')}
+      </InfoTip>
+    </div>
+  );
+}
 
 /** Groups of the shortcut menu: [combo id (server/keys.js COMBOS), label]. */
 export const COMBO_GROUPS = [
