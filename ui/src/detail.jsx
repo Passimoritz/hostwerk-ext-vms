@@ -62,6 +62,10 @@ export function VmDetail({ id, tab, engines, reloadList }) {
   // clean restart: the system shuts down by itself, then the VM starts again (the reset button is the hard way)
   const restart = () => act('restart', {}, 'Restarted');
   const remove = () => removeVm(vm, () => { go(); reloadList(); });
+  const endTrial = async (keep) => {
+    if (!(await confirmDialog({ title: keep ? t('Keep the changes of the trial run?') : t('Discard the changes of the trial run?'), text: keep ? t('The changes are written into the disks. This cannot be undone.') : t('Everything the VM wrote since the trial run started is deleted. The disks are as before.'), confirm: keep ? t('Keep') : t('Discard'), danger: !keep }))) return;
+    if (await run(() => post(`/vms/${id}/trial/end`, { keep }), keep ? 'Changes kept' : 'Changes discarded')) { await reload({ silent: true }); reloadList(); }
+  };
   const cloneVm = (linked) => cloneAction(vm, linked, reloadList);
   const busy = vm.busy || vm.creating;
   const s = STATE[st] || STATE.stopped;
@@ -86,7 +90,7 @@ export function VmDetail({ id, tab, engines, reloadList }) {
         </div>
         <div className="actions">
           {vm.template ? <Btn className="grad" icon={Plus} onClick={() => setDialog({ source: 'template', template: vm.id })}>New VM from template …</Btn>
-            : !on ? <Btn className="primary" icon={Play} disabled={!!busy || vm.broken || (vm.encryption && vm.encryption.locked)} onClick={() => act('start', {}, null)}>Start</Btn>
+            : !on ? <Btn className="primary" icon={Play} disabled={!!busy || vm.broken || vm.foreign || (vm.encryption && vm.encryption.locked)} onClick={() => act('start', {}, null)}>Start</Btn>
               : <>
                 {st === 'paused' ? <Btn icon={Play} onClick={() => act('resume')}>Resume</Btn> : <Btn className="ghost" icon={Pause} disabled={st !== 'running'} onClick={() => act('pause')}>Pause</Btn>}
                 {/* the span carries the hint: a disabled button shows none of its own */}
@@ -98,6 +102,9 @@ export function VmDetail({ id, tab, engines, reloadList }) {
         </div>
       </div>
       {on && vm.status && vm.status.stalled > 0 && <Callout kind="warn" dismissible={false} title={t('Hardly anything happens')}>{t('No disk activity and almost no load for {n} minutes. If the system is installing or updating, it may hang: look at the screen – if the picture has not changed for as long, “Reset” restarts it. A system that just waits for you looks the same.', { n: vm.status.stalled })} <Btn className="xs" onClick={() => goTab('screen')}>Screen</Btn></Callout>}
+      {vm.foreign && <Callout kind="err" dismissible={false} title={t('Made by a newer version')}>{t('This VM was made by a newer version of the extension – update the extension. It is not changed or started here.')}</Callout>}
+      {vm.trial && <Callout kind="warn" dismissible={false} title={t('Trial run')}>{t('Since {time} the VM writes into a throw-away layer. Try what you want, then shut it down and decide: keep the changes, or discard them and have the disk as before.', { time: fmtDate(vm.trial.at) })}
+        <div className="row-tight"><Btn className="xs primary" disabled={on} title={on ? t('Shut the VM down first') : undefined} onClick={() => endTrial(true)}>Keep changes …</Btn><Btn className="xs danger" disabled={on} title={on ? t('Shut the VM down first') : undefined} onClick={() => endTrial(false)}>Discard changes …</Btn></div></Callout>}
       {vm.broken && <Callout kind="err" title={t('Creation was interrupted')} dismissible={false}>{t('Hostwerk quit while this VM was being created. Delete it and create it again.')} <Btn className="xs danger" onClick={remove}>Delete</Btn></Callout>}
       {vm.creating && <Callout kind="info" title={t('The VM is being created')} dismissible={false}>{t('Hostwerk downloads and prepares the disk – this page fills in as soon as it is ready.')}</Callout>}
       {vm.install && vm.install.state === 'running' && <Callout kind="info" title={t('Windows installs itself')} dismissible={false}>{t('This takes about 15–40 minutes and restarts a few times – no need to click anything. Hostwerk switches to booting from the disk as soon as Windows reports through the guest agent.')}</Callout>}
@@ -116,9 +123,9 @@ export function VmDetail({ id, tab, engines, reloadList }) {
               : <Screen vm={vm} active />}
           </FileDrop>
           <div className="row small vm-screen-foot">
-            <span className="muted grow">{vm.macos ? t('Files cannot be copied into a macOS VM from here – there is no guest agent for macOS.') : t('Drop files on the screen to copy them into the VM.')}</span>
+            <span className="muted grow">{vm.macos ? t('Drop files on the screen to copy them onto the desktop of macOS – set up once under Console → Files.') : t('Drop files on the screen to copy them into the VM.')}</span>
             {aiReady && <Btn className="xs btn-ai" icon={Sparkles} onClick={() => setAskAi(true)}>Ask AI about the screen …</Btn>}
-            {!vm.macos && <Btn className="ghost xs" icon={Download} onClick={() => fetchFromVm(vm)}>Get a file from the VM …</Btn>}
+            <Btn className="ghost xs" icon={Download} onClick={() => fetchFromVm(vm)}>Get a file from the VM …</Btn>
             {vm.status && vm.status.ports && vm.status.ports.vnc && <Btn className="ghost xs" onClick={() => setPngScreen(!pngScreen)}>{pngScreen ? t('Fluid screen (VNC)') : t('Simple screen (images)')}</Btn>}
           </div>
         </div> : vm.display === 'window' && vm.vga === 'virtio-gl'
@@ -195,7 +202,7 @@ function MacCard({ vm, on, reload }) {
           </Callout>
         )}
         {Object.keys(vm.snapshots || {}).length > 0 && <Callout kind="info" title={t('Before a big macOS update')}>{t('Make a backup first, delete snapshots you no longer need (with one, every change is stored twice) and keep at least 30 GB free inside macOS. In a test an upgrade stood still on a disk with a snapshot – whether the snapshot caused it is not proven.')}</Callout>}
-        <div className="small muted">{t('There is no guest agent for macOS: Hostwerk shows no IP address and no files of this VM.')}</div>
+        <div className="small muted">{t('There is no guest agent for macOS: Hostwerk shows no IP address of this VM. Files go over SSH (Console → Files).')}</div>
       </div>
     </div>
   );
@@ -269,6 +276,7 @@ function Overview({ vm, on, engines, onClone, onRemove, reload, reloadList }) {
             <div className="row-tight vm-manage">
               <Btn className="sm" icon={PenLine} disabled={!!vm.busy || !!vm.creating} onClick={() => renameVm(vm, () => { reload({ silent: true }); reloadList(); })}>Rename …</Btn>
               <Btn className="sm" icon={Copy} disabled={on} title={on ? t('Shut the VM down first') : t('A full, independent copy.')} onClick={() => onClone(false)}>Copy …</Btn>
+              {!vm.template && !vm.linkedTo && !vm.trial && !vm.foreign && <span title={on ? t('Shut the VM down first') : t('Start the VM on a throw-away layer – keep or discard the changes afterwards.')}><Btn className="sm" icon={History} disabled={on} onClick={async () => { if (await run(() => post(`/vms/${vm.id}/trial`), 'Trial run open – start the VM')) reload({ silent: true }); }}>Trial run</Btn></span>}
               {!vm.template && <Btn className="sm" icon={Layers} disabled={on || !!vm.encryption} title={vm.encryption ? t('Not for encrypted VMs') : t('Shares the disk – fast and small.')} onClick={() => onClone(true)}>Clone …</Btn>}
               <Btn className="sm" icon={Box} disabled={on || !!vm.linkedTo || (!vm.template && !!vm.encryption)} title={vm.template ? t('New VMs start from it as linked clones.') : t('Set up once, then new VMs from it in seconds as linked clones.')} onClick={template}>{vm.template ? t('Normal VM again') : t('Template')}</Btn>
               <ExportButton vm={vm} on={on} />
@@ -565,8 +573,8 @@ function Hardware({ vm, on, reload }) {
               {GRAPHICS.filter((g) => (vm.arch !== 'aarch64' || g.id === 'virtio') && (!mac || ['vmware', 'std'].includes(g.id))).map((g) => <option key={g.id} value={g.id}>{t(g.label)}</option>)}
             </select>
           </Field>
-          <Field label="Start resolution" hint={card.res ? 'The size the screen starts in – the system can still change it.' : 'This card takes its size from the system in the VM.'}>
-            <select className="select" disabled={off || !card.res} value={f.resolution} onChange={(e) => edit({ ...f, resolution: e.target.value })}>
+          <Field label="Start resolution" hint={mac ? 'macOS starts in this size. With a chosen size Hostwerk uses the standard graphics card.' : card.res ? 'The size the screen starts in – the system can still change it.' : 'This card takes its size from the system in the VM.'}>
+            <select className="select" disabled={off || (!mac && !card.res)} value={f.resolution} onChange={(e) => edit({ ...f, resolution: e.target.value, ...(mac ? { vga: e.target.value ? 'std' : 'vmware' } : {}) })}>
               <option value="">{t('Automatic')}</option>
               {RESOLUTIONS.map((r) => <option key={r} value={r}>{r.replace('x', ' × ')}</option>)}
               {f.resolution && !RESOLUTIONS.includes(f.resolution) && <option value={f.resolution}>{f.resolution.replace('x', ' × ')}</option>}
@@ -650,7 +658,7 @@ function Encryption({ vm, on, reload }) {
   );
 }
 
-/** Files dropped on the screen go into the VM (desktop/home of its user) through the guest agent. */
+/** Files dropped on the screen go into the VM (desktop/home of its user) through the guest agent, over SSH for macOS. */
 function FileDrop({ vm, children }) {
   const [over, setOver] = useState(false);
   const [busy, setBusy] = useState(null);
@@ -676,7 +684,7 @@ function FileDrop({ vm, children }) {
   );
 }
 async function fetchFromVm(vm) {
-  const p = await promptDialog({ title: t('Get a file from the VM'), text: t('Full path in the VM, e.g. /home/user/report.pdf or C:\\Users\\user\\Desktop\\report.pdf.'), label: t('Path in the VM'), value: '', confirm: t('Download') });
+  const p = await promptDialog({ title: t('Get a file from the VM'), text: vm.macos ? t('Full path in the VM, e.g. /Users/name/Desktop/report.pdf.') : t('Full path in the VM, e.g. /home/user/report.pdf or C:\\Users\\user\\Desktop\\report.pdf.'), label: t('Path in the VM'), value: '', confirm: t('Download') });
   if (!p) return;
   const a = document.createElement('a');
   a.href = apiUrl(`/api/vms/${vm.id}/guest/download?path=${encodeURIComponent(p)}`);

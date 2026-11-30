@@ -69,12 +69,24 @@ function checkForwards(list, opts) {
 }
 
 /**
+ * Can this version handle the stored VM? A newer version of the extension may know kinds this one does not – turning
+ * them into a normal Linux VM would damage them (seen live: an older version started a macOS VM like a PC and would have
+ * dropped its macOS settings with the next save).
+ */
+function knows(vm) {
+  return !!vm && OS_TYPES.includes(vm.osType || 'linux') && (!vm.engine || vm.engine === 'qemu') && (!vm.arch || ARCHES.includes(vm.arch))
+    && (!Array.isArray(vm.disks) || vm.disks.every((k) => !k.bus || BUSES.includes(k.bus))) && !(Number(vm.format) > 1);
+}
+const NEWER = 'This VM was made by a newer version of the extension – update the extension. It is not changed or started here.';
+
+/**
  * Checks and completes a VM description. `prev` = the stored VM (for updates – fields that are not sent stay),
  * `host` = { cpus, memoryMb } of this PC (limits), `lanAllowed` from the settings.
  */
 function cleanVm(input, { prev = null, host = { cpus: 8, memoryMb: 16384 }, lanAllowed = false } = {}) {
   const b = input || {};
   const base = prev || {};
+  if (prev && !knows(prev)) throw fail(409, NEWER);
   const osType = pick(b.osType ?? base.osType, OS_TYPES, 'linux');
   const arch = pick(b.arch ?? base.arch, ARCHES, 'x86_64');
   if (arch === 'aarch64' && osType === 'windows') throw fail(400, 'Windows on ARM is not supported – choose Linux or Other.');
@@ -133,6 +145,7 @@ function cleanVm(input, { prev = null, host = { cpus: 8, memoryMb: 16384 }, lanA
     drivers: driversPath(b.drivers !== undefined && typeof b.drivers !== 'boolean' ? b.drivers : base.drivers),
     install: base.install || null, // { state: 'running'|'done', startedAt, doneAt } while Windows installs itself
     snapshots: base.snapshots || {},
+    ...(base.trial ? { trial: base.trial } : {}), // an open trial run (trial.js) – only its routes change it
     currentSnapshot: base.currentSnapshot || null,
     createdAt: base.createdAt || Date.now(),
   };
@@ -162,6 +175,7 @@ function cleanVm(input, { prev = null, host = { cpus: 8, memoryMb: 16384 }, lanA
     const fileOk = (f) => typeof f === 'string' && /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(f) && !f.includes('..');
     vm.macos = { version: String(m.version || '').slice(0, 24), opencore: fileOk(m.opencore) ? m.opencore : 'opencore.qcow2', recovery: fileOk(m.recovery) ? m.recovery : null };
     vm.net.model = require('./macos').nicFor(vm.macos.version); // older systems have no virtio driver
+    if (base.macUser) vm.macUser = base.macUser; // the Mac account for the files (macfiles.js)
   } else delete vm.macos;
   if (osType !== 'macos') for (const k of vm.disks) delete k.inWsl; // only macOS disks may live inside WSL
   if (vm.disks.length > 8) throw fail(400, 'At most 8 disks.');
@@ -313,4 +327,4 @@ function memoryCheck(runningMb, wantMb, hostMb) {
   return { total, ratio: Math.round(ratio * 100) / 100, level: ratio > 0.9 ? 'err' : ratio > 0.75 ? 'warn' : 'ok' };
 }
 
-module.exports = { VGA_MODELS, VRAM_FOR, RES_FOR, VRAM_STEPS, cleanVram, cleanResolution, ARCHES, cleanNets, cleanShares, checkCidr, NET_ID_RE, NET_MODES, MAX_NETS, MAX_SHARES, cleanAutoSnap, cleanLimits, affinityMask, SNAP_EVERY, cleanVm, cleanDisk, cleanForward, checkForwards, checkSnapName, diskBytes, defaultsFor, publicVm, memoryCheck, OS_TYPES, BUSES, NIC_MODELS, DISK_FORMATS, clamp };
+module.exports = { knows, NEWER, VGA_MODELS, VRAM_FOR, RES_FOR, VRAM_STEPS, cleanVram, cleanResolution, ARCHES, cleanNets, cleanShares, checkCidr, NET_ID_RE, NET_MODES, MAX_NETS, MAX_SHARES, cleanAutoSnap, cleanLimits, affinityMask, SNAP_EVERY, cleanVm, cleanDisk, cleanForward, checkForwards, checkSnapName, diskBytes, defaultsFor, publicVm, memoryCheck, OS_TYPES, BUSES, NIC_MODELS, DISK_FORMATS, clamp };

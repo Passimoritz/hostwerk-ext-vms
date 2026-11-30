@@ -335,6 +335,7 @@ class VmManager {
       const vm = readJson(path.join(this.root, d.name, 'vm.json'));
       if (vm && vm.id === d.name) {
         if (vm.creating) { vm.broken = true; } // creation interrupted (Hostwerk quit) – offered for removal
+        if (!S.knows(vm)) vm.foreign = true; // made by a newer version: shown, never changed or started (only removed)
         this.vms.set(vm.id, vm);
       }
       // Key files of encrypted disks live only for seconds – one left over (crash) is removed
@@ -343,7 +344,9 @@ class VmManager {
   }
   dirOf(id) { return path.join(this.root, U.checkId(id)); }
   get(id) { const vm = this.vms.get(U.checkId(id)); if (!vm) throw U.fail(404, 'VM not found.'); return vm; }
-  save(vm) { fs.mkdirSync(this.dirOf(vm.id), { recursive: true }); writeJson(path.join(this.dirOf(vm.id), 'vm.json'), vm); this.vms.set(vm.id, vm); }
+  assertKnown(vm) { if (vm && (vm.foreign || !S.knows(vm))) throw U.fail(409, S.NEWER); }
+  assertNoTrial(vm) { if (vm && vm.trial) throw U.fail(409, 'A trial run is open – keep or discard its changes first (on the overview of the VM).'); }
+  save(vm) { this.assertKnown(vm); fs.mkdirSync(this.dirOf(vm.id), { recursive: true }); writeJson(path.join(this.dirOf(vm.id), 'vm.json'), vm); this.vms.set(vm.id, vm); }
   changed(id, what) { this.broadcast({ type: 'vms', id, what }); }
   /** A message for the person (Hostwerk's toast; index.js may route it to Hostwerk's notification channels). */
   notify(kind, text) { if (this.onNotify) this.onNotify(kind, text); else this.broadcast({ type: 'toast', kind, text }); }
@@ -375,6 +378,7 @@ class VmManager {
   requireStopped(id, what) { if (this.isRunning(id)) throw U.fail(409, 'Shut the VM down first to {what}.', { what: U.T(what) }); }
   async withBusy(id, what, fn) {
     if (this.busy.has(id)) throw U.fail(409, 'The VM is busy: {what}.', { what: U.T(this.busy.get(id)) });
+    if (this.vms.has(id)) { this.assertKnown(this.get(id)); if (!/trial|macOS engine/i.test(what)) this.assertNoTrial(this.get(id)); }
     this.busy.set(id, what); this.changed(id, 'busy');
     try { return await fn(); } finally { this.busy.delete(id); this.changed(id, 'busy'); }
   }
@@ -749,6 +753,7 @@ class VmManager {
     if (source === 'ova' && !/\.(ova|ovf)$/i.test(b.file)) throw U.fail(400, 'Choose an .ova or .ovf file.');
     const base = source === 'template' ? this.get(b.template) : source === 'clone' ? this.get(b.from) : null;
     if (source === 'template' && !base.template) throw U.fail(400, 'This VM is not a template.');
+    if (base) { this.assertKnown(base); this.assertNoTrial(base); }
     if (source === 'clone') this.requireStopped(base.id, 'copy it');
     const diskGb = b.diskGb != null && b.diskGb !== '' ? Number(b.diskGb) : app ? app.diskGb : S.defaultsFor(b.osType, archOf || 'x86_64').diskGb;
     if (['cloud', 'iso', 'empty', 'macos'].includes(source)) S.diskBytes(diskGb);
@@ -1016,6 +1021,7 @@ class VmManager {
   /* ---------------- Lifecycle ---------------- */
   async start(id, { once = null } = {}) {
     const vm = this.get(id);
+    this.assertKnown(vm);
     if (vm.creating) throw U.fail(409, 'The VM is still being created.');
     if (vm.template) throw U.fail(409, 'Templates do not start – create a VM from it.');
     if (this.busy.has(id)) throw U.fail(409, 'The VM is busy: {what}.', { what: U.T(this.busy.get(id)) });
@@ -1099,6 +1105,7 @@ class VmManager {
 
   async addDisk(id, { sizeGb, bus } = {}) {
     const vm = this.get(id);
+    this.assertNoTrial(vm);
     this.requireStopped(id, 'add a disk');
     const n = [0, 1, 2, 3, 4, 5, 6, 7].find((i) => !vm.disks.some((k) => k.id === `disk${i}`));
     if (n === undefined) throw U.fail(400, 'At most 8 disks.');
@@ -1111,6 +1118,7 @@ class VmManager {
   }
   async resizeDisk(id, diskId, { sizeGb } = {}) {
     const vm = this.get(id);
+    this.assertNoTrial(vm);
     this.requireStopped(id, 'resize a disk');
     const k = vm.disks.find((d) => d.id === diskId);
     if (!k) throw U.fail(404, 'Disk not found.');
@@ -1125,6 +1133,7 @@ class VmManager {
   }
   async removeDisk(id, diskId) {
     const vm = this.get(id);
+    this.assertNoTrial(vm);
     this.requireStopped(id, 'remove a disk');
     const k = vm.disks.find((d) => d.id === diskId);
     if (!k) throw U.fail(404, 'Disk not found.');
@@ -1198,6 +1207,7 @@ class VmManager {
   /* ---------------- Templates ---------------- */
   setTemplate(id, on) {
     const vm = this.get(id);
+    this.assertNoTrial(vm);
     if (on) {
       this.requireStopped(id, 'turn it into a template');
       if (vm.disks.some((d) => d.inWsl)) throw U.fail(409, 'A VM with its disk inside WSL cannot have linked clones – move the disk back first, or make a full copy.');
@@ -1229,6 +1239,7 @@ class VmManager {
     };
     if ((vm.disks || []).some((d) => d.inWsl)) await this.wipeWslFolder(id);
     wipe(this.dirOf(id));
+    try { this.macFiles().forget(id); } catch { /* none */ }
     if (backups) wipe(this.backupDir(id));
     this.vms.delete(vm.id);
     this.changed(id, 'removed');
@@ -1492,7 +1503,7 @@ class VmManager {
     for (const vm of [...this.vms.values()]) {
       const a = vm.autoSnap;
       const every = a && S.SNAP_EVERY[a.every];
-      if (!every || vm.template || vm.creating || vm.broken || this.busy.has(vm.id)) continue;
+      if (!every || vm.template || vm.creating || vm.broken || vm.foreign || vm.trial || this.busy.has(vm.id)) continue;
       if (a.last && now - a.last < every - 60000) continue;
       // A stopped VM does not change – one snapshot after its last start is enough
       if (!this.isRunning(vm.id) && a.last && (vm.lastStart || 0) < a.last) continue;
@@ -1538,7 +1549,42 @@ class VmManager {
     return res.out;
   }
   /** One folder of the VM. dir undefined: the home (desktop) of the VM's user; "" on Windows: the drives. */
+  /* ---- files of a macOS VM: over SSH (macfiles.js) ---- */
+  macFiles() { if (!this.macSsh) this.macSsh = new (require('./macfiles').MacFiles)({ root: this.root }); return this.macSsh; }
+  /** Where to connect for this running macOS VM; throws what is missing. */
+  macTarget(id) {
+    const vm = this.get(id);
+    if (vm.osType !== 'macos') throw U.fail(409, 'This is not a macOS VM.');
+    const r = this.runtimes.get(id);
+    if (!r || !r.isRunning() || !r.ports) throw U.fail(409, 'The VM is not running.');
+    if (!r.ports.macssh) throw U.fail(409, 'Shut the VM down and start it again once – then Hostwerk reaches its files.');
+    if (!vm.macUser) throw U.fail(409, 'Enter the user name of your Mac account first.', null, 'MAC_USER');
+    return { id, user: vm.macUser, port: r.ports.macssh };
+  }
+  async macFilesSetup(id) {
+    const vm = this.get(id);
+    if (vm.osType !== 'macos') throw U.fail(409, 'This is not a macOS VM.');
+    const f = this.macFiles();
+    const out = { user: vm.macUser || '', command: f.setupCommand(await f.publicKey()), ready: false, error: null, code: null };
+    try { await f.exec(this.macTarget(id), 'true', { timeout: 20000 }); out.ready = true; } catch (e) { out.error = e.message; out.code = e.code || null; }
+    return out;
+  }
+  setMacUser(id, user) {
+    const vm = this.get(id);
+    if (vm.osType !== 'macos') throw U.fail(409, 'This is not a macOS VM.');
+    this.save({ ...vm, macUser: require('./macfiles').checkUser(user) });
+    return this.macFilesSetup(id);
+  }
+  macForget(id) { this.get(id); this.macFiles().forget(id); return this.macFilesSetup(id); }
+  async macList(id, dir) {
+    const F = require('./macfiles');
+    const target = this.macTarget(id);
+    const at = dir === undefined || dir === null || dir === '' ? `/Users/${target.user}` : require('./guest-files').checkPath(dir);
+    return F.parseListing(await this.macFiles().exec(target, F.listCommand(at)));
+  }
+
   async guestFiles(id, dir) {
+    if (this.get(id).osType === 'macos') return this.macList(id, dir);
     const { r, windows } = this.guestRt(id);
     if (dir === undefined || dir === null) {
       const home = GF.parentOf((await r.guestTarget('x')).path, windows);
@@ -1549,11 +1595,13 @@ class VmManager {
     return GF.parseListing(await this.guestRun(r, GF.listCommand(windows, p), windows), windows);
   }
   async guestMkdir(id, { path: dir, name } = {}) {
+    if (this.get(id).osType === 'macos') { await this.macFiles().exec(this.macTarget(id), require('./macfiles').mkdirCommand(dir, name)); return this.macList(id, dir); }
     const { r, windows } = this.guestRt(id);
     await this.guestRun(r, GF.mkdirCommand(windows, dir, name), windows);
     return this.guestFiles(id, dir);
   }
   async guestDelete(id, target) {
+    if (this.get(id).osType === 'macos') { await this.macFiles().exec(this.macTarget(id), require('./macfiles').deleteCommand(target), { timeout: 120000 }); return { ok: true }; }
     const { r, windows } = this.guestRt(id);
     await this.guestRun(r, GF.deleteCommand(windows, target), windows, 120000);
     return { ok: true };
@@ -1602,7 +1650,7 @@ class VmManager {
     const cmd = this.updateCommand(agentInfo.osId);
     if (!cmd) throw U.fail(400, 'Hostwerk does not know how to update this system ({os}) – update it inside the VM.', { os: agentInfo.os || agentInfo.osId || '?' });
     return this.runJob(U.T('Update the system of “{name}”', { name: vm.name }), async (job) => {
-      if (!vm.autoSnap || vm.autoSnap.beforeUpdate !== false) {
+      if (!this.get(id).trial && (!vm.autoSnap || vm.autoSnap.beforeUpdate !== false)) { // a trial run protects the disks already
         job.status(U.T('Taking a snapshot before the update …'));
         await this.takeSnapshot(id, { name: this.freeSnapName(id, `pre-update-${stamp()}`), note: U.T('Before the system update'), auto: true });
         await this.pruneAutoSnaps(id);
@@ -1678,6 +1726,7 @@ class VmManager {
    */
   copyDir(id) {
     const vm = this.get(id);
+    this.assertNoTrial(vm);
     if (vm.disks.some((d) => d.inWsl)) throw U.fail(409, 'The disk of this VM lies inside WSL and is not part of its folder – move it back to the VM folder first (Hardware → Disks).');
     if (this.isRunning(id)) throw U.fail(409, 'Shut the VM down first to {what}.', { what: U.T('move it') });
     if (this.busy.has(id)) throw U.fail(409, 'The VM is busy: {what}.', { what: U.T(this.busy.get(id)) });
@@ -1724,6 +1773,7 @@ class VmManager {
     let encryption = e.encryption ? { format: e.encryption.format || 'luks', key: e.encryption.key || null } : null;
     if (encryption && !(this.secrets && encryption.key && this.secrets.open(encryption.key))) encryption = { format: encryption.format, key: null, from: e.sealedOn || null };
     delete e.sealedOn;
+    delete e.trial; // the layers of a trial run do not travel
     const raw = {
       ...e, id: nid, name: String(e.name || name || nid).slice(0, 60), autostart: false, linkedTo: null, template: false, ...tag,
       net: { ...(e.net || {}), forwards, mac: U.macFor(nid) }, nets, shares, encryption,

@@ -15,7 +15,7 @@ Virtual machines like VirtualBox – only simpler and faster: ready-made Linux V
 - **Snapshots even while running** – disk snapshots of running VMs (with a frozen file system through the guest agent), with RAM where the accelerator allows it
 - **Templates and linked clones** – turn a VM into a template and create new VMs from it in seconds
 - **Import and export** – VirtualBox VMs (taken over with CPU, RAM and disks), OVA/OVF, VDI, VMDK, VHD(X), qcow2 and raw images; export the whole VM as one appliance file (OVA, for VirtualBox, VMware, Proxmox) or a single disk as VDI, VMDK, VHDX, VHD or qcow2
-- **Files in the VM** – a file browser for the running VM through the guest agent: walk through the folders, download, upload into the open folder (button or drag & drop), make folders, delete – no network share or SSH needed
+- **Files in the VM** – a file browser for the running VM through the guest agent: walk through the folders, download, upload into the open folder (button or drag & drop), make folders, delete – no network share or SSH needed. macOS has no guest agent: there the same browser works over SSH, after switching on “Remote Login” and adding Hostwerk’s key once
 - **New password** – set the password of a user inside the running VM through the guest agent, for a VM you are locked out of
 - **Graphics** – Standard, virtio, QXL, VMware SVGA, Cirrus for old systems and 3D (virgl, in an own window); start resolution and video memory where the card has them
 - **Overview** – search, filter and order for many VMs, the load of running VMs on their cards, CPU and memory of the last minutes, rename, notes on snapshots
@@ -25,6 +25,8 @@ Virtual machines like VirtualBox – only simpler and faster: ready-made Linux V
 - **Stays current** – at most once a day the release lists of Debian (deb.debian.org), Ubuntu (changelogs.ubuntu.com), AlmaLinux, Rocky, CentOS, openSUSE, Linux Mint, FreeBSD (their download servers) and OSX-KVM (raw.githubusercontent.com) are read, so new releases appear without an update
 - **Packed images** – Kali ready-made, OPNsense and Home Assistant OS are checked and unpacked (single .xz/.bz2 files in WSL on Windows)
 - **Hang warning** – a VM that installs or updates itself and does nothing for 15 minutes says so
+- **Trial run** – start a VM on a throw-away layer, then keep the changes or discard them
+- **Groups** – start several VMs in order, shut them down in reverse
 - **VirtualBox at a glance** – start, stop, snapshots and screenshot of existing VirtualBox VMs
 
 ## Install
@@ -67,7 +69,7 @@ other one. The VM folder stays on Windows (QEMU reaches it under `/mnt/<drive>/�
 forwarding “into the home network” ends at WSL. WSL has its own memory limit (half of the PC's by default): raise
 `memory=` under `[wsl2]` in `.wslconfig` for bigger VMs. A macOS VM boots OpenCore (the image of the OSX-KVM project,
 a fixed commit with a fixed checksum) from a small first disk; Apple's recovery image is one more disk until you
-remove it. Signing in with an Apple Account can fail (App Store, iCloud – Apple checks the Mac's serial number) and no graphics acceleration (no Metal). No guest agent, internal networks, network bridge, encrypted disks or sound for macOS VMs; a Mac as the
+remove it. Signing in with an Apple Account can fail (App Store, iCloud – Apple checks the Mac's serial number) and no graphics acceleration (no Metal). The start resolution can be chosen (tested in the boot menu and macOS Recovery). No guest agent, internal networks, network bridge, encrypted disks or sound for macOS VMs; a Mac as the
 host is not supported. macOS does not answer the power button of a VM: “Shut down” asks a small launchd service in
 macOS instead (the VM page shows the line that installs it; `GET /api/vms/<id>/macos/helper`), reached through a
 forwarded port on 127.0.0.1. Only Sequoia was installed and run in the tests. Apple's licence allows macOS in a VM on Apple

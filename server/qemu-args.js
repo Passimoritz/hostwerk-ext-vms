@@ -130,7 +130,7 @@ function buildArgs(vm, opts) {
   if (ioThread) add('-object', 'iothread,id=hwio');
   for (const k of vm.disks || []) {
     const crypt = k.encrypted ? ',encrypt.format=luks,encrypt.key-secret=hwkey0' : '';
-    add('-drive', `if=none,id=${k.id},file=${k.inWsl ? qesc(require('./wsl').linuxDiskPath(vm.id, k.file)) : file(k.file)},format=${k.format || 'qcow2'}${crypt},cache=writeback,discard=unmap,detect-zeroes=unmap${throttle(vm.limits)}`);
+    add('-drive', `if=none,id=${k.id},file=${k.inWsl ? qesc(require('./wsl').linuxDiskPath(vm.id, k.file)) : file(vm.trial && vm.trial.disks.includes(k.id) ? require('./trial').layerName(k.file) : k.file)},format=${k.format || 'qcow2'}${crypt},cache=writeback,discard=unmap,detect-zeroes=unmap${throttle(vm.limits)}`);
     const bi = `bootindex=${boot++}`;
     if (k.bus === 'sata') add('-device', `ide-hd,drive=${k.id},bus=ide.${sata++},${bi}`);
     else if (k.bus === 'nvme') add('-device', `nvme,drive=${k.id},serial=hw-${k.id},${bi}`);
@@ -172,7 +172,7 @@ function buildArgs(vm, opts) {
   } else if (vm.net && vm.net.mode !== 'none') {
     const fw = (vm.net.forwards || []).map((f) => `,hostfwd=${f.proto}:${f.bind === 'lan' && lanAllowed ? '0.0.0.0' : '127.0.0.1'}:${f.host}-:${f.guest}`).join('');
     // macOS: Hostwerk's way to the shutdown service in the guest (server/macos.js)
-    const helper = vm.osType === 'macos' && ports.mac ? `,hostfwd=tcp:127.0.0.1:${ports.mac}-:${require('./macos').HELPER_PORT}` : '';
+    const helper = vm.osType === 'macos' && ports.mac ? `,hostfwd=tcp:127.0.0.1:${ports.mac}-:${require('./macos').HELPER_PORT}${ports.macssh ? `,hostfwd=tcp:127.0.0.1:${ports.macssh}-:22` : ''}` : '';
     add('-netdev', `user,id=n0${fw}${helper}`);
     add('-device', `${model},netdev=n0,mac=${vm.net.mac}`);
   }

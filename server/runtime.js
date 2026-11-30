@@ -83,10 +83,12 @@ class Runtime {
     if (vnc) avoid.add(vnc);
     // macOS: the port of this PC that leads to the shutdown service in the guest (server/macos.js)
     const mac = this.vm.osType === 'macos' ? await U.freePort(serial + 1, avoid) : null;
-    for (const p of [qmp, qga, serial, vnc, mac]) if (p) usedPorts.add(p);
-    return { qmp, qga, serial, vnc, mac };
+    if (mac) avoid.add(mac);
+    const macssh = mac ? await U.freePort(mac + 1, avoid) : null; // the files of the VM go through its SSH (macfiles.js)
+    for (const p of [qmp, qga, serial, vnc, mac, macssh]) if (p) usedPorts.add(p);
+    return { qmp, qga, serial, vnc, mac, macssh };
   }
-  releasePorts() { if (this.ports) for (const k of ['qmp', 'qga', 'serial', 'vnc', 'mac']) if (this.ports[k]) usedPorts.delete(this.ports[k]); }
+  releasePorts() { if (this.ports) for (const k of ['qmp', 'qga', 'serial', 'vnc', 'mac', 'macssh']) if (this.ports[k]) usedPorts.delete(this.ports[k]); }
 
   /**
    * One word to the shutdown service in a macOS guest ("down", "ping") → its answer, or '' when nothing listens there

@@ -15,7 +15,7 @@ Virtuelle Maschinen wie mit VirtualBox – nur einfacher und schneller: fertige 
 - **Snapshots auch im laufenden Betrieb** – Platten-Snapshots laufender VMs (mit eingefrorenem Dateisystem über den Gast-Agenten), mit Arbeitsspeicher, wo der Beschleuniger es erlaubt
 - **Vorlagen und verknüpfte Klone** – eine VM zur Vorlage machen und daraus in Sekunden neue VMs anlegen
 - **Import und Export** – VirtualBox-VMs (mit CPU, RAM und Platten übernommen), OVA/OVF, VDI, VMDK, VHD(X), qcow2 und Rohabbilder; Export der ganzen VM als eine Appliance-Datei (OVA, für VirtualBox, VMware, Proxmox) oder einer einzelnen Platte als VDI, VMDK, VHDX, VHD oder qcow2
-- **Dateien in der VM** – ein Dateibrowser für die laufende VM über den Gast-Agenten: Ordner durchblättern, herunterladen, in den offenen Ordner hochladen (Knopf oder Ziehen), Ordner anlegen, löschen – ohne Netzwerkfreigabe oder SSH
+- **Dateien in der VM** – ein Dateibrowser für die laufende VM über den Gast-Agenten: Ordner durchblättern, herunterladen, in den offenen Ordner hochladen (Knopf oder Ziehen), Ordner anlegen, löschen – ohne Netzwerkfreigabe oder SSH. macOS hat keinen Gast-Agenten: Dort läuft derselbe Dateibrowser über SSH, nachdem einmal „Entfernte Anmeldung“ eingeschaltet und Hostwerks Schlüssel eingetragen ist
 - **Neues Passwort** – das Passwort eines Benutzers in der laufenden VM über den Gast-Agenten setzen, für eine VM, aus der man ausgesperrt ist
 - **Grafik** – Standard, virtio, QXL, VMware SVGA, Cirrus für alte Systeme und 3D (virgl, im eigenen Fenster); Startauflösung und Videospeicher, wo die Karte das kann
 - **Übersicht** – Suche, Filter und Sortierung bei vielen VMs, Auslastung laufender VMs auf der Karte, CPU und Arbeitsspeicher der letzten Minuten, Umbenennen, Notizen an Snapshots
@@ -25,6 +25,8 @@ Virtuelle Maschinen wie mit VirtualBox – nur einfacher und schneller: fertige 
 - **Bleibt aktuell** – höchstens einmal am Tag werden die Versionslisten von Debian (deb.debian.org), Ubuntu (changelogs.ubuntu.com), AlmaLinux, Rocky, CentOS, openSUSE, Linux Mint, FreeBSD (deren Download-Server) und OSX-KVM (raw.githubusercontent.com) gelesen; neue Versionen erscheinen ohne Update
 - **Gepackte Abbilder** – Kali fertig eingerichtet, OPNsense und Home Assistant OS werden geprüft und entpackt (einzelne .xz/.bz2-Dateien unter Windows in WSL)
 - **Stillstand-Warnung** – eine VM, die sich installiert oder aktualisiert und 15 Minuten nichts tut, meldet das
+- **Testlauf** – eine VM auf einer Wegwerf-Schicht starten, danach Änderungen übernehmen oder verwerfen
+- **Gruppen** – mehrere VMs der Reihe nach starten, in umgekehrter Reihenfolge herunterfahren
 - **VirtualBox im Blick** – vorhandene VirtualBox-VMs starten, stoppen, Snapshots und Bildschirmfoto
 
 ## Installieren
@@ -69,7 +71,7 @@ angezeigte CPU- und Speicherlast ist also nicht die von QEMU, und eine Weiterlei
 hat ein eigenes Speicherlimit (standardmäßig die Hälfte des PCs): für größere VMs `memory=` unter `[wsl2]` in
 `.wslconfig` erhöhen. Eine macOS-VM startet OpenCore (das Abbild des Projekts OSX-KVM, fester Commit mit fester
 Prüfsumme) von einer kleinen ersten Platte; Apples Recovery-Image ist eine weitere Platte, bis man sie entfernt. Die Anmeldung mit einem Apple Account kann scheitern (App Store, iCloud – Apple prüft die Seriennummer des Macs), und Grafikbeschleunigung (Metal) gibt es nicht. Für
-macOS-VMs gibt es keinen Gast-Agenten, keine internen Netzwerke, keine Netzwerkbrücke, keine verschlüsselten Platten
+macOS-VMs ist die Startauflösung wählbar (getestet im Startmenü und in der macOS-Wiederherstellung); es gibt keinen Gast-Agenten, keine internen Netzwerke, keine Netzwerkbrücke, keine verschlüsselten Platten
 und keinen Ton; ein Mac als Host wird nicht unterstützt. macOS reagiert nicht auf den Einschaltknopf
 einer VM: „Herunterfahren“ bittet stattdessen einen kleinen launchd-Dienst in macOS darum (die VM-Seite zeigt die Zeile,
 die ihn einrichtet; `GET /api/vms/<id>/macos/helper`), erreichbar über einen weitergeleiteten Port auf 127.0.0.1.

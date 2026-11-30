@@ -36,6 +36,15 @@ function routes(router, m) {
   router.put('/vms/config', h((req) => m.setConfig(body(req))));
   router.post('/vms/plan', h((req) => { const vm = m.plan(body(req)); return { vm, memory: require('./spec').memoryCheck(m.runningMemoryMb(), vm.memoryMb, m.hostRes.memoryMb) }; }));
 
+  // ---- Groups: start and shut down several VMs in order (groups.js) ----
+  const G = require('./groups');
+  router.get('/vms/groups', h(() => ({ groups: G.list(m) })));
+  router.post('/vms/groups', h((req) => G.add(m, body(req))));
+  router.put('/vms/groups/:gid', h((req) => G.update(m, req.params.gid, body(req))));
+  router.delete('/vms/groups/:gid', h((req) => G.remove(m, req.params.gid)));
+  router.post('/vms/groups/:gid/start', h((req) => job(G.start(m, req.params.gid))));
+  router.post('/vms/groups/:gid/stop', h((req) => job(G.stop(m, req.params.gid))));
+
   // ---- Internal networks (#7) and TAP adapters for the network bridge (#14) ----
   router.get('/vms/networks', h(() => ({ networks: m.networks() })));
   router.post('/vms/networks', h((req) => m.addNetwork(body(req))));
@@ -59,6 +68,9 @@ function routes(router, m) {
   router.get('/vms/:id', h((req) => m.detail(req.params.id)));
   router.put('/vms/:id', h((req) => m.update(req.params.id, body(req))));
   router.delete('/vms/:id', h((req) => m.remove(req.params.id, { backups: !!req.query && req.query.backups === '1' })));
+  // ---- Trial run (trial.js) ----
+  router.post('/vms/:id/trial', h((req) => require('./trial').startTrial(m, req.params.id)));
+  router.post('/vms/:id/trial/end', h((req) => require('./trial').endTrial(m, req.params.id, { keep: body(req).keep })));
   router.post('/vms/:id/start', h((req) => m.start(req.params.id, { once: body(req).once || null })));
   router.post('/vms/:id/stop', h((req) => m.stop(req.params.id, { force: !!body(req).force })));
   router.post('/vms/:id/poweroff', h((req) => m.stop(req.params.id, { force: true })));
@@ -76,6 +88,8 @@ function routes(router, m) {
   router.get('/vms/:id/stats', h((req) => { const r = m.runtimes.get(m.get(req.params.id).id); if (r && r.viaWsl && r.isRunning()) r.wslStats(); return (r && r.wslHistory) || []; }));
   router.get('/vms/:id/macos/progress', h((req) => m.macInstallProgress(req.params.id)));
   router.post('/vms/:id/macos/disk-location', h((req) => job(m.moveDisks(req.params.id, { inWsl: body(req).inWsl === true }))));
+  router.get('/vms/:id/macos/files', h((req) => m.macFilesSetup(req.params.id)));
+  router.post('/vms/:id/macos/files', h((req) => (body(req).forget ? m.macForget(req.params.id) : m.setMacUser(req.params.id, body(req).user))));
   router.get('/vms/:id/macos/helper', h((req) => m.macHelper(req.params.id)));
   router.post('/vms/:id/macos/remove-installer', h((req) => m.removeMacInstaller(req.params.id)));
   for (const a of ['pause', 'resume', 'reset', 'combo', 'type']) router.post(`/vms/:id/${a}`, h((req) => m.control(req.params.id, a, body(req))));
@@ -106,6 +120,13 @@ function routes(router, m) {
   router.post('/vms/:id/guest/upload', h(async (req) => {
     const vm = m.get(req.params.id);
     if (!m.isRunning(vm.id)) throw U.fail(409, 'The VM is not running.');
+    if (vm.osType === 'macos') {
+      const G = require('./guest-files');
+      const target = m.macTarget(vm.id);
+      const dir = req.query.dir ? G.checkPath(req.query.dir) : `/Users/${target.user}/Desktop`;
+      const file = G.joinPath(dir, G.safeName(req.query.name), false);
+      return { path: file, bytes: await m.macFiles().pipeIn(target, file, req) };
+    }
     const r = m.rt(vm.id);
     if (!r.agentInfo || !r.agentInfo.ok) throw U.fail(409, 'The guest agent is not connected – files go through it.');
     // ?dir=…: into this folder of the VM (file browser); without: the desktop/home of the VM's user (drag & drop)
@@ -132,6 +153,10 @@ function routes(router, m) {
       const p = String(req.query.path || '');
       if (!p || p.length > 1000) throw U.fail(400, 'Path in the VM missing.');
       const name = p.split(/[\\/]/).pop().replace(/[^\w.\-() ]+/g, '_') || 'file';
+      if (vm.osType === 'macos') {
+        await m.macFiles().pipeOut(m.macTarget(vm.id), p, res, () => res.set('Content-Type', 'application/octet-stream').set('Content-Disposition', `attachment; filename="${name}"`));
+        return;
+      }
       res.set('Content-Type', 'application/octet-stream').set('Content-Disposition', `attachment; filename="${name}"`);
       await m.rt(vm.id).guestReadFile(p, (b) => new Promise((ok) => { if (res.write(b)) ok(); else res.once('drain', ok); }));
       res.end();

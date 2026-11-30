@@ -11,6 +11,7 @@ import { BASE, STATE, stateOf, isOn, OsIcon, VmLogo, ipOf, mem, go, run, Crumbs,
 import { DialogOutlet } from './dialogs';
 import { vmMenu, vboxMenu } from './menu';
 import { StorageCard } from './storage';
+import { GroupsCard } from './groups';
 import './style.css';
 
 /*
@@ -172,6 +173,8 @@ function VmCard({ vm, reload, onFromTemplate, dupName = false }) {
         <div className="small vm-card-error" role="note" title={vm.status.hint ? `${vm.status.error} – ${vm.status.hint}` : vm.status.error}><AlertTriangle size={13} aria-hidden="true" /><span className="ellipsis">{vm.status.error}</span></div>
       )}
       {on && vm.status && vm.status.stalled > 0 && <div className="tiny c-warn">{t('Hardly anything happens for {n} minutes', { n: vm.status.stalled })}</div>}
+      {vm.foreign && <div className="tiny c-warn">{t('Made by a newer version')}</div>}
+      {vm.trial && <div className="tiny c-warn">{t('Trial run open')}</div>}
       {dupName && <div className="tiny c-warn vm-card-dupe" title={t('Two VMs with the same name are hard to tell apart in lists and menus – rename one of them.')}>{t('Name used twice')}</div>}
       <div className="svc-meta">
         {stats
@@ -183,7 +186,7 @@ function VmCard({ vm, reload, onFromTemplate, dupName = false }) {
       <div className="svc-actions" onClick={(e) => e.stopPropagation()}>
         {vm.template ? <Btn className="sm primary" icon={Plus} onClick={onFromTemplate}>New VM from it …</Btn>
           : vm.creating || vm.busy ? <span className="small muted">{label}</span>
-            : !on ? <Btn className="sm primary" icon={Play} busy={busy === 'start'} disabled={vm.broken} onClick={() => act('start')}>Start</Btn>
+            : !on ? <Btn className="sm primary" icon={Play} busy={busy === 'start'} disabled={vm.broken || vm.foreign} onClick={() => act('start')}>Start</Btn>
               : <>
                 {st === 'paused' && <Btn className="sm primary" icon={Play} busy={busy === 'resume'} onClick={() => act('resume')}>Resume</Btn>}
                 {/* the span carries the hint: a disabled button shows none of its own */}
@@ -418,6 +421,7 @@ function SettingsTab({ engines, reload }) {
         </div>
       </div>
       <div className="stack">
+        <GroupsCard />
         <StorageCard />
         <NetworksCard />
         <div className="card"><div className="card-head"><Download size={16} aria-hidden="true" /><h3>{t('Downloaded images')}</h3><span className="grow" /></div>
